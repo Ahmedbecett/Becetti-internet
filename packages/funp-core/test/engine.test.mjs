@@ -317,3 +317,53 @@ test('on-demand route discovery works when topology is not yet converged', async
     await stopAll(a, b, c);
   }
 });
+
+test('large responses are chunked and reassembled across the mesh', async () => {
+  const a = await makeNode({ seed: 141, name: 'a' });
+  const b = await makeNode({ seed: 142, name: 'b' });
+  try {
+    b.onRequest('echo-big', async ({ payload }) => ({ data: 'Z'.repeat(payload.size), n: payload.size }));
+    connect(a, b);
+    await waitFor(() => a.status().links.length === 1);
+    // > default maxResponseChunkChars (128KiB) -> must be split into several RES packets
+    const size = 300 * 1024;
+    const res = await a.request(b.nodeId, { service: 'echo-big', payload: { size }, timeoutMs: 8000 });
+    assert.equal(res.data.length, size);
+    assert.equal(res.data[0], 'Z');
+    assert.equal(res.data[size - 1], 'Z');
+    assert.equal(res.n, size);
+    // small response is not chunked (single packet)
+    b.onRequest('echo-small', async () => ({ ok: 1 }));
+    const small = await a.request(b.nodeId, { service: 'echo-small' });
+    assert.deepEqual(small, { ok: 1 });
+  } finally {
+    await stopAll(a, b);
+  }
+});
+
+test('flood gate: periodic announces are neighbour-local, topology still refreshes', async () => {
+  // a - b - c ; only link-up floods. c must keep its topology view fresh via TTL-1 announces.
+  const a = await makeNode({ seed: 151, name: 'a', options: { announceIntervalMs: 300 } });
+  const b = await makeNode({ seed: 152, name: 'b', options: { announceIntervalMs: 300 } });
+  const c = await makeNode({ seed: 153, name: 'c', options: { announceIntervalMs: 300 } });
+  try {
+    connect(a, b);
+    connect(b, c);
+    await waitFor(() => b.status().links.length === 2 && c.topology.nodes.has(a.nodeId), { label: 'converged', timeoutMs: 6000 });
+    const before = c.stats().packetsForwarded;
+    const fwdBefore = c.stats().announcesReceived;
+    await sleep(1500); // 5 announce intervals
+    // periodic TTL-1 announces: c receives them from b but does NOT re-flood
+    assert.equal(c.stats().packetsForwarded, before, 'no periodic flooding by transit node');
+    assert.ok(c.stats().announcesReceived > fwdBefore, 'c still receives refreshed neighbour announces');
+    // A's periodic announce does not reach C directly (TTL 1, neighbour-local);
+    // C keeps A in its view because C's own periodic announce is answered by
+    // B's fresh view (B resets lastSeen for every origin it re-announces).
+    const entryA = c.topology.nodes.get(a.nodeId);
+    const entryB = c.topology.nodes.get(b.nodeId);
+    assert.ok(entryA && Date.now() - entryA.lastSeen < 1700, 'entry for A stays fresh through B periodic announces');
+    assert.ok(entryB && Date.now() - entryB.lastSeen < 1700, 'entry for B stays fresh');
+  } finally {
+    await stopAll(a, b, c);
+  }
+});

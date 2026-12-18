@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#070C18"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#070C18">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Becetti Internet"
+            android:textColor="#E7EEFB"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="FREEWEB Universal Internet Engine — واجهة الهاتف"
+            android:textColor="#8EA3C4"
+            android:textSize="13sp"
+            android:paddingBottom="12dp" />
+
+        <TextView
+            android:id="@+id/connectionState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="10dp"
+            android:text="جاري الاتصال…"
+            android:textColor="#FCD34D"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <EditText
+                android:id="@+id/apiInput"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="http://127.0.0.1:46657"
+                android:inputType="textUri"
+                android:textColor="#E7EEFB"
+                android:textColorHint="#51637F"
+                android:importantForAutofill="no" />
+
+            <Button
+                android:id="@+id/saveApiButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="حفظ" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:text="العنوان الافتراضي هو المحرك المحلي على الجهاز (عبر adb forward tcp:46657 tcp:46657)، أو عنوان الحاسوب في الشبكة المحلية."
+            android:textColor="#8EA3C4"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="16dp"
+            android:paddingBottom="16dp"
+            android:text="—"
+            android:textColor="#E7EEFB"
+            android:textSize="14sp"
+            android:lineSpacingExtra="4dp" />
+
+        <Button
+            android:id="@+id/browserButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="المتصفح (عبر البوابة)" />
+
+        <Button
+            android:id="@+id/peersButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="إدارة العقد (Peers)" />
+    </LinearLayout>
+</ScrollView>

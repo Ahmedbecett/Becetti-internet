@@ -1,0 +1,61 @@
+# Becetti Internet — local demo mesh
+#
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+# Topology:  node-a  ──▶  relay  ──▶  gateway  ──▶  (real internet)
+#   - node-a   : plain node, local API on 127.0.0.1:46657
+#   - relay    : a transit node (no internet sharing)
+#   - gateway  : the only node sharing internet access; allowlist localhost
+# Requires internet access for the gateway to fetch real sites.
+version: "3.9"
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: >
+      node packages/cli/bin/becetti.mjs gateway
+      --data-dir /data --listen 0.0.0.0:46656 --name gateway
+      --allowed-hosts example.com,wikipedia.org,en.wikipedia.org,ar.wikipedia.org
+      --rate-limit 60 --web-port 8080 --web-host 0.0.0.0
+    ports:
+      - "8080:8080"
+    volumes:
+      - gateway-data:/data
+    restart: unless-stopped
+
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: >
+      node packages/cli/bin/becetti.mjs node
+      --data-dir /data --listen 0.0.0.0:46656 --name relay
+      --peers gateway:46656 --web-port 46657 --web-host 0.0.0.0
+    depends_on:
+      - gateway
+    volumes:
+      - relay-data:/data
+    restart: unless-stopped
+
+  node-a:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: >
+      node packages/cli/bin/becetti.mjs daemon
+      --data-dir /data --listen 0.0.0.0:46656 --name node-a
+      --peers relay:46656 --local-host 0.0.0.0 --local-port 46657
+    ports:
+      - "46657:46657"
+    depends_on:
+      - relay
+    volumes:
+      - nodea-data:/data
+    restart: unless-stopped
+
+volumes:
+  gateway-data:
+  relay-data:
+  nodea-data:
