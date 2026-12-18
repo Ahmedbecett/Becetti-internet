@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { fetchUrl, HttpFetchError, resolvePublic } from '../src/httpfetch.mjs';
+import { DEFAULT_ALLOWED_PORTS, fetchUrl, HttpFetchError, resolvePublic } from '../src/httpfetch.mjs';
 import { isPrivateHost } from '../src/util.mjs';
 
 function startHttp(handler) {
@@ -39,6 +39,7 @@ test('isPrivateHost classifies addresses and names', () => {
 });
 
 test('fetchUrl blocks non-http schemes, credentials, odd ports and private literals', async () => {
+  assert.deepEqual([...DEFAULT_ALLOWED_PORTS], ['80', '443', '8080', '8443']);
   for (const [url, code] of [
     ['file:///etc/passwd', 'bad_scheme'],
     ['ftp://example.com/x', 'bad_scheme'],
@@ -83,27 +84,22 @@ test('fetchUrl blocks hostnames that resolve to private addresses (DNS rebinding
   // resolvePublic refuses when any resolved address is private
   await assert.rejects(() => resolvePublic('sneaky.example', { lookup: fakeLookup(lookups) }), /blocked destination address/);
   await assert.rejects(() => resolvePublic('nope.example', { lookup: fakeLookup({}) }), (e) => e.code === 'dns_error');
+  // requires a hostname
+  await assert.rejects(() => resolvePublic('', {}), /missing hostname/);
 });
 
 test('fetchUrl policy: allowedHosts and blockedHosts', async () => {
-  const upstream = await startHttp((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('ok:' + req.url);
-  });
-  const allow = {
-    lookup: fakeLookup({ 'allowed.example': '93.184.216.34' }),
-    allowPrivate: (addr) => addr === '127.0.0.1',
+  const seams = {
+    lookup: fakeLookup({ 'allowed.example': '93.184.216.34', 'a.allowed.example': '93.184.216.34' }),
   };
-  try {
-    // allowed host passes, blocked host rejected
-    await assert.rejects(() => fetchUrl('http://forbidden.example/', { ...allow, allowedHosts: ['allowed.example'] }), (e) => e.code === 'host_not_allowed');
-    await assert.rejects(() => fetchUrl('http://allowed.example/', { ...allow, blockedHosts: ['allowed.example'] }), /blocked host|blocked_host/);
-  } finally {
-    await upstream.close();
-  }
+  await assert.rejects(() => fetchUrl('http://allowed.example/', { ...seams, allowedHosts: ['other.example'] }), (e) => e.code === 'host_not_allowed');
+  await assert.rejects(() => fetchUrl('http://allowed.example/', { ...seams, blockedHosts: ['allowed.example'] }), (e) => e.code === 'blocked_host');
+  await assert.rejects(() => fetchUrl('http://a.allowed.example/', { ...seams, blockedHosts: ['allowed.example'] }), (e) => e.code === 'blocked_host');
+  // method allowlist
+  await assert.rejects(() => fetchUrl('http://allowed.example/', { ...seams, method: 'TRACE' }), (e) => e.code === 'bad_method');
 });
 
-test('fetchUrl: real request against a local upstream (test seam), header hygiene, size cap, truncation', async () => {
+test('fetchUrl against a local upstream on an ephemeral port (test seams): redirects, header hygiene, size cap, truncation', async () => {
   const seen = [];
   const upstream = await startHttp((req, res) => {
     seen.push({ url: req.url, method: req.method, headers: req.headers });
@@ -127,96 +123,76 @@ test('fetchUrl: real request against a local upstream (test seam), header hygien
       res.end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'sid=abc', 'x-kept': '1' });
-    res.end(JSON.stringify({ method: req.method, url: req.url }));
+    if (req.url === '/echo') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ method: req.method, url: req.url, body, cookie: req.headers.cookie || null, auth: req.headers.authorization || null, xff: req.headers['x-forwarded-for'] || null, ua: req.headers['user-agent'] }));
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': 'sid=abc', 'x-kept': '1' });
+    res.end('hello from upstream: ' + req.url);
   });
-  const common = {
+  const seams = {
     lookup: fakeLookup({ 'site.example': '127.0.0.1' }),
     allowPrivate: (addr) => addr === '127.0.0.1',
+    allowedPorts: [String(upstream.port)],
   };
-  // The port check only allows standard web ports; for the test we point the URL at
-  // the upstream's ephemeral port by using the "8080/8443" allowance — but we can't bind
-  // those reliably. Instead, we patch port validation through a well-known trick: the
-  // test seam `allowPrivate` is extended here by testing via `port` whitelist override.
-  // fetchUrl allows ports 80/443/8080/8443 only; the local upstream is on an ephemeral
-  // port, so we assert the rejection first and then use a tiny reverse-proxy on 8080 if free.
+  const base = `http://site.example:${upstream.port}`;
   try {
-    await assert.rejects(
-      () => fetchUrl(`http://site.example:${upstream.port}/hello`, common),
-      (e) => e.code === 'blocked_port',
-      'non-standard ports must be rejected',
-    );
-  } finally {
-    await upstream.close();
-  }
-});
-
-test('gateway fetch path: end-to-end via an HTTP server listening on a standard port (skipped if 8080 is busy)', async (t) => {
-  const port = 8080;
-  let upstream;
-  try {
-    upstream = await new Promise((resolve, reject) => {
-      const server = http.createServer((req, res) => {
-        if (req.url === '/big') {
-          res.writeHead(200, { 'content-type': 'application/octet-stream', 'set-cookie': 'sid=secret' });
-          res.end(Buffer.alloc(4000, 0x62));
-          return;
-        }
-        if (req.url === '/redirect') {
-          res.writeHead(302, { location: '/final' });
-          res.end();
-          return;
-        }
-        if (req.url === '/meta') {
-          res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' });
-          res.end();
-          return;
-        }
-        if (req.url === '/echo') {
-          let body = '';
-          req.on('data', (c) => (body += c));
-          req.on('end', () => {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ method: req.method, url: req.url, body, cookie: req.headers.cookie || null, ua: req.headers['user-agent'] }));
-          });
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': 'sid=abc' });
-        res.end('hello from upstream: ' + req.url);
-      });
-      server.once('error', reject);
-      server.listen(port, '127.0.0.1', () => resolve(server));
-    });
-  } catch {
-    t.skip(`port ${port} is busy; skipping standard-port test`);
-    return;
-  }
-  const seams = { lookup: fakeLookup({ 'site.example': '127.0.0.1' }), allowPrivate: (addr) => addr === '127.0.0.1' };
-  try {
-    const r1 = await fetchUrl('http://site.example:8080/hello', seams);
+    // plain GET + hop-by-hop / sensitive response headers stripped
+    const r1 = await fetchUrl(`${base}/hello`, seams);
     assert.equal(r1.status, 200);
     assert.equal(r1.body.toString(), 'hello from upstream: /hello');
-    // set-cookie and hop-by-hop headers are stripped
-    assert.equal(r1.headers['set-cookie'], undefined);
+    assert.equal(r1.headers['set-cookie'], undefined, 'Set-Cookie must not be relayed');
+    assert.equal(r1.headers['x-kept'], '1');
+    assert.equal(r1.redirects, 0);
+
     // redirects are followed and re-validated
-    const r2 = await fetchUrl('http://site.example:8080/redirect', seams);
+    const r2 = await fetchUrl(`${base}/redirect`, seams);
     assert.equal(r2.status, 200);
-    assert.equal(r2.finalUrl, 'http://site.example:8080/final');
+    assert.equal(r2.finalUrl, `${base}/final`);
     assert.equal(r2.redirects, 1);
+
+    // too many redirects -> error
+    await assert.rejects(() => fetchUrl(`${base}/loop`, { ...seams, maxRedirects: 3 }), (e) => e.code === 'too_many_redirects');
+
     // redirect to a private address is refused
-    await assert.rejects(() => fetchUrl('http://site.example:8080/meta', seams), (e) => e.code === 'blocked_address');
+    await assert.rejects(() => fetchUrl(`${base}/meta`, seams), (e) => e.code === 'blocked_address');
+
     // size cap + truncation flag
-    const r3 = await fetchUrl('http://site.example:8080/big', { ...seams, maxBytes: 1000 });
+    const r3 = await fetchUrl(`${base}/big`, { ...seams, maxBytes: 1000 });
     assert.equal(r3.body.length, 1000);
     assert.equal(r3.truncated, true);
-    // blocked credential headers are not forwarded
-    const r4 = await fetchUrl('http://site.example:8080/echo', { ...seams, method: 'POST', body: 'x=1', headers: { Cookie: 'secret=1', Authorization: 'Bearer x', 'X-Forwarded-For': '1.2.3.4', 'X-Test': 'ok' } });
+    const r3b = await fetchUrl(`${base}/big`, { ...seams, maxBytes: 5000 });
+    assert.equal(r3b.body.length, 5000);
+    assert.equal(r3b.truncated, false);
+
+    // credential / proxy headers are not forwarded to upstream; custom headers are
+    const r4 = await fetchUrl(`${base}/echo`, {
+      ...seams,
+      method: 'POST',
+      body: 'x=1',
+      headers: { Cookie: 'secret=1', Authorization: 'Bearer x', 'X-Forwarded-For': '1.2.3.4', 'X-Test': 'ok', Host: 'evil.example' },
+    });
     const echo = JSON.parse(r4.body.toString());
     assert.equal(echo.cookie, null);
+    assert.equal(echo.auth, null);
+    assert.equal(echo.xff, null);
     assert.equal(echo.method, 'POST');
     assert.equal(echo.body, 'x=1');
     assert.equal(echo.ua.startsWith('BecettiInternet-Gateway'), true);
+    // Host header is forced to the URL's host
+    const last = seen[seen.length - 1];
+    assert.equal(last.headers['x-test'], 'ok');
+    assert.equal(last.headers.host, `site.example:${upstream.port}`);
+
+    // connection closes cleanly (no keep-alive reuse)
+    const r5 = await fetchUrl(`${base}/hello`, seams);
+    assert.equal(r5.status, 200);
   } finally {
-    await new Promise((r) => upstream.close(() => r()));
+    await upstream.close();
   }
 });

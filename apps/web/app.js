@@ -131,9 +131,17 @@ function renderStatus(st) {
 const urlInput = $('url-input');
 let lastFetchMeta = null;
 
+function normalizeUrl(raw) {
+  let u = String(raw || '').trim();
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  return u;
+}
+
 async function go() {
-  const url = urlInput.value.trim();
+  const url = normalizeUrl(urlInput.value);
   if (!url) return;
+  urlInput.value = url;
   const statusEl = $('browser-status');
   const frame = $('browser-frame');
   const text = $('browser-text');

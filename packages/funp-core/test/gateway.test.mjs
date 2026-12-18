@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { connect, makeGateway, makeNode, sleep, stopAll, waitFor, identityFor } from './helpers.mjs';
+import { connect, makeGateway, makeNode, stopAll, waitFor, identityFor } from './helpers.mjs';
 import { Gateway } from '../src/gateway.mjs';
 import { startProxyServer } from '../src/http-server.mjs';
+import { createLogger } from '../src/util.mjs';
 
-function startUpstream(port) {
+function startUpstream(port = 0) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       let body = '';
@@ -30,37 +31,33 @@ function startUpstream(port) {
   });
 }
 
-const seams = (map) => ({
-  lookup: async (host) => {
-    const addr = map[host];
-    if (!addr) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
-    return [{ address: addr, family: 4 }];
-  },
+// Test seam: the gateway's SSRF protection only connects to standard web ports
+// (80/443/8080/8443). Tests bind an ephemeral upstream and whitelist its port
+// through the documented seam (`fetchOpts.allowedPorts`) so the suite is
+// hermetic and never collides with other processes on 8080.
+const seams = (upstreamPort) => ({
+  lookup: async () => [{ address: '127.0.0.1', family: 4 }],
   allowPrivate: (addr) => addr === '127.0.0.1',
+  allowedPorts: [String(upstreamPort)],
 });
 
-// The gateway's SSRF protection only allows standard web ports, so the mock
-// upstream listens on 8080 (skipped if busy).
-test('gateway serves HTTP requests from mesh clients 3 hops away (allowlist + SSRF + limits)', async (t) => {
-  let upstream;
-  try {
-    upstream = await startUpstream(8080);
-  } catch {
-    t.skip('port 8080 busy');
-    return;
-  }
-  const identity = identityFor(201, 'gw');
+const fast = { pingIntervalMs: 400, announceIntervalMs: 500, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000 };
+
+test('gateway serves HTTP requests from mesh clients 2 hops away (allowlist + SSRF + limits)', async () => {
+  const upstream = await startUpstream(0);
+  const upstreamPort = upstream.address().port;
+  const up = `http://site.example:${upstreamPort}`;
   const gw = new Gateway({
-    identity,
+    identity: identityFor(201, 'gw'),
     name: 'gw',
     policy: { allowedHosts: ['site.example'], maxResponseBytes: 2000, rateLimitPerMinute: 1000 },
-    fetchOpts: seams({ 'site.example': '127.0.0.1' }),
-    options: { pingIntervalMs: 400, announceIntervalMs: 500, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000 },
-    logger: (await import('../src/util.mjs')).createLogger('gw', { level: 'silent' }),
+    fetchOpts: seams(upstream.address().port),
+    options: fast,
+    logger: createLogger('gw', { level: process.env.FUNP_TEST_LOG || 'silent' }),
   });
   await gw.start({ host: '127.0.0.1', port: 0 });
-  const a = await makeNode({ seed: 202, name: 'a' });
-  const b = await makeNode({ seed: 203, name: 'b' });
+  const a = await makeNode({ seed: 202, name: 'a', options: fast });
+  const b = await makeNode({ seed: 203, name: 'b', options: fast });
   try {
     connect(a, b);
     connect(b, gw.node);
@@ -68,30 +65,35 @@ test('gateway serves HTTP requests from mesh clients 3 hops away (allowlist + SS
     assert.equal(a.gateways()[0].nodeId, gw.nodeId);
     assert.equal(a.gateways()[0].gatewayInfo.name, 'gw');
 
-    // Successful fetch through the mesh
-    const res = await a.fetchUrl('http://site.example:8080/json');
+    // Wait until the whole mesh (transit node included) knows the gateway.
+    await waitFor(() => b.gateways().length === 1 && a.gateways().length === 1 && (a.gateways()[0]?.cost ?? 99) < 3 && b.topology.pathTo(gw.nodeId)?.length === 1, { label: 'gateway advertised to all nodes' });
+    // Sanity: the gateway answers a built-in service over the same 2-hop path.
+    const pong = await a.request(gw.nodeId, { service: 'ping', payload: 'hi' });
+    assert.equal(pong.pong, true);
+    // And the gateway itself sees a path back to A (needed to return responses).
+    await waitFor(() => (gw.node.topology.pathTo(a.nodeId) ?? []).length === 2, { label: `gw sees path to A (got ${JSON.stringify(gw.node.topology.pathTo(a.nodeId))})` });
+    // Successful fetch through the mesh (2 hops: a -> b -> gateway)
+    const res = await a.fetchUrl(`${up}/json`);
     assert.equal(res.status, 200);
     assert.equal(res.truncated, false);
     const json = JSON.parse(res.body.toString());
     assert.deepEqual(json, { ok: true, hello: 'world', method: 'GET', body: '' });
     assert.equal(res.via, gw.nodeId);
-    // gateway strips set-cookie
-    assert.equal(res.headers['set-cookie'], undefined);
+    assert.equal(res.headers['set-cookie'], undefined, 'gateway must strip set-cookie');
 
     // Response size capped by gateway policy (2000) even though client asked for more
-    const big = await a.fetchUrl('http://site.example:8080/huge', { maxBytes: 100000 });
+    const big = await a.fetchUrl(`${up}/huge`, { maxBytes: 100000 });
     assert.equal(big.body.length, 2000);
     assert.equal(big.truncated, true);
 
     // Host not in allowlist -> gateway refuses
-    await assert.rejects(() => a.fetchUrl('http://other.example:8080/x'), /host_not_allowed/);
-    // SSRF attempt -> refused
+    await assert.rejects(() => a.fetchUrl(`http://other.example:${upstreamPort}/x`), /host_not_allowed/);
     // (blocked by the allowlist first; with an open allowlist it is blocked by SSRF protection — see httpfetch tests)
-    await assert.rejects(() => a.fetchUrl('http://127.0.0.1:8080/admin'), /host_not_allowed|blocked_address|blocked_host/);
+    await assert.rejects(() => a.fetchUrl(`http://127.0.0.1:${upstreamPort}/admin`), /host_not_allowed|blocked_address|blocked_host/);
     // Method not allowed by policy
-    await assert.rejects(() => a.fetchUrl('http://site.example:8080/json', { method: 'DELETE' }), /method_not_allowed/);
+    await assert.rejects(() => a.fetchUrl(`${up}/json`, { method: 'DELETE' }), /method_not_allowed/);
     // POST with body works
-    const post = await a.fetchUrl('http://site.example:8080/json', { method: 'POST', body: 'a=1', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    const post = await a.fetchUrl(`${up}/json`, { method: 'POST', body: 'a=1', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
     assert.equal(JSON.parse(post.body.toString()).body, 'a=1');
     assert.ok(gw.usage.ok >= 3);
     assert.ok(gw.usage.blocked >= 2);
@@ -102,9 +104,9 @@ test('gateway serves HTTP requests from mesh clients 3 hops away (allowlist + SS
     assert.deepEqual(info.policy.allowedHosts, ['site.example']);
 
     // client with no gateway reachable fails cleanly
-    const lonely = await makeNode({ seed: 204, name: 'lonely' });
+    const lonely = await makeNode({ seed: 204, name: 'lonely', options: fast });
     try {
-      await assert.rejects(() => lonely.fetchUrl('http://site.example:8080/json'), /no gateway available/);
+      await assert.rejects(() => lonely.fetchUrl(`${up}/json`), /no gateway available/);
     } finally {
       await stopAll(lonely);
     }
@@ -114,23 +116,19 @@ test('gateway serves HTTP requests from mesh clients 3 hops away (allowlist + SS
   }
 });
 
-test('gateway enforces rate limiting per client node', async (t) => {
-  let upstream;
-  try {
-    upstream = await startUpstream(8080);
-  } catch {
-    t.skip('port 8080 busy');
-    return;
-  }
-  const gw = await makeGateway({ seed: 211, name: 'gw', policy: { rateLimitPerMinute: 2, allowedHosts: ['site.example'] }, options: { pingIntervalMs: 400, announceIntervalMs: 500, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000 } });
-  gw.fetchOpts = seams({ 'site.example': '127.0.0.1' });
-  const a = await makeNode({ seed: 212, name: 'a' });
+test('gateway enforces rate limiting per client node', async () => {
+  const upstream = await startUpstream(0);
+  const upstreamPort = upstream.address().port;
+  const up = `http://site.example:${upstreamPort}`;
+  const gw = await makeGateway({ seed: 211, name: 'gw', policy: { rateLimitPerMinute: 2, allowedHosts: ['site.example'] }, options: fast });
+  gw.fetchOpts = seams(upstream.address().port);
+  const a = await makeNode({ seed: 212, name: 'a', options: fast });
   try {
     connect(a, gw.node);
-    await waitFor(() => a.gateways().length === 1, { label: 'gw visible' });
-    await a.fetchUrl('http://site.example:8080/json');
-    await a.fetchUrl('http://site.example:8080/json');
-    await assert.rejects(() => a.fetchUrl('http://site.example:8080/json'), /rate_limited/);
+    await waitFor(() => a.gateways().length === 1 && gw.node.topology.nodes.has(a.nodeId), { label: 'gateway visible in both directions' });
+    await a.fetchUrl(`${up}/json`);
+    await a.fetchUrl(`${up}/json`);
+    await assert.rejects(() => a.fetchUrl(`${up}/json`), /rate_limited/);
     assert.ok(gw.usage.blocked >= 1);
   } finally {
     await stopAll(a, gw);
@@ -138,20 +136,16 @@ test('gateway enforces rate limiting per client node', async (t) => {
   }
 });
 
-test('gateway HTTP portal: /api/status, /api/fetch and /proxy work and are SSRF-safe', async (t) => {
-  let upstream;
-  try {
-    upstream = await startUpstream(8080);
-  } catch {
-    t.skip('port 8080 busy');
-    return;
-  }
-  const gw = await makeGateway({ seed: 221, name: 'gw', policy: { allowedHosts: ['site.example'] }, options: { pingIntervalMs: 400, announceIntervalMs: 500, topoMaxAgeMs: 5000 } });
-  gw.fetchOpts = seams({ 'site.example': '127.0.0.1' });
-  const a = await makeNode({ seed: 222, name: 'a' });
+test('gateway HTTP portal: /api/status, /api/fetch and /proxy work and are SSRF-safe', async () => {
+  const upstream = await startUpstream(0);
+  const upstreamPort = upstream.address().port;
+  const up = `http://site.example:${upstreamPort}`;
+  const gw = await makeGateway({ seed: 221, name: 'gw', policy: { allowedHosts: ['site.example'] }, options: fast });
+  gw.fetchOpts = seams(upstream.address().port);
+  const a = await makeNode({ seed: 222, name: 'a', options: fast });
   try {
     connect(a, gw.node);
-    await waitFor(() => a.gateways().length === 1, { label: 'gw visible' });
+    await waitFor(() => a.gateways().length === 1 && gw.node.topology.nodes.has(a.nodeId), { label: 'gateway visible in both directions' });
     const proxy = await startProxyServer({ host: '127.0.0.1', port: 0, gateway: gw });
     const base = `http://127.0.0.1:${proxy.port}`;
     try {
@@ -166,14 +160,14 @@ test('gateway HTTP portal: /api/status, /api/fetch and /proxy work and are SSRF-
       assert.ok((await portal.text()).includes('Becetti Internet'));
 
       // /proxy happy path
-      const r = await fetch(`${base}/proxy?url=${encodeURIComponent('http://site.example:8080/json')}`);
+      const r = await fetch(`${base}/proxy?url=${encodeURIComponent(`${up}/json`)}`);
       assert.equal(r.status, 200);
       assert.equal(r.headers.get('x-becetti-gateway'), '1');
       const body = await r.json();
       assert.equal(body.hello, 'world');
 
       // /proxy SSRF attempt -> 403
-      const bad = await fetch(`${base}/proxy?url=${encodeURIComponent('http://127.0.0.1:8080/admin')}`);
+      const bad = await fetch(`${base}/proxy?url=${encodeURIComponent(`http://127.0.0.1:${upstreamPort}/admin`)}`);
       assert.equal(bad.status, 403);
 
       // /api/fetch missing url -> 400
@@ -182,7 +176,7 @@ test('gateway HTTP portal: /api/status, /api/fetch and /proxy work and are SSRF-
 
       // HTTP forward-proxy form (absolute URL in request line)
       const raw = await new Promise((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'GET', path: 'http://site.example:8080/json', headers: { host: 'site.example:8080' } }, (res) => {
+        const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'GET', path: `${up}/json`, headers: { host: `site.example:${upstreamPort}` } }, (res) => {
           let data = '';
           res.on('data', (c) => (data += c));
           res.on('end', () => resolve({ status: res.statusCode, body: data }));

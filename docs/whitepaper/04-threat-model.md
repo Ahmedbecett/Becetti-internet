@@ -121,7 +121,7 @@ These are real gaps, stated deliberately:
 - `packages/funp-core/test/gateway.test.mjs` — end-to-end gateway over mesh,
   allowlist, SSRF, rate limit, portal HTTP/proxy.
 
-Run: `npm test` (root) — 46 tests, all passing.
+Run: `npm test` (root) — 45 tests, all passing.
 
 ## 6. Recommendations before any real deployment
 

@@ -139,28 +139,25 @@ async function benchChain(hops) {
 // 3. Gateway fetch over mesh (mock upstream on 8080)
 // ---------------------------------------------------------------------------
 async function benchGateway() {
-  let upstream;
-  try {
-    upstream = await new Promise((resolve, reject) => {
-      const s = http.createServer((req, res) => {
-        const body = Buffer.alloc(Number(new URL(req.url, 'http://x').searchParams.get('size') || 1024), 0x61);
-        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': body.length });
-        res.end(body);
-      });
-      s.once('error', reject);
-      s.listen(8080, '127.0.0.1', () => resolve(s));
+  // Ephemeral upstream + the documented SSRF test seam (allowedPorts) so the
+  // benchmark never collides with other processes on a fixed port.
+  const upstream = await new Promise((resolve, reject) => {
+    const s = http.createServer((req, res) => {
+      const body = Buffer.alloc(Number(new URL(req.url, 'http://x').searchParams.get('size') || 1024), 0x61);
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': body.length });
+      res.end(body);
     });
-  } catch {
-    record('gateway', 'skipped (port 8080 busy)', 1, '');
-    return;
-  }
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const upstreamPort = upstream.address().port;
   const gwId = Identity.fromSeed(Buffer.alloc(32, 90), 'gw');
   const gw = new Gateway({
     identity: gwId,
     name: 'gw',
     logger: log,
     policy: { allowedHosts: ['site.example'], rateLimitPerMinute: 100000, maxResponseBytes: 4 * 1024 * 1024 },
-    fetchOpts: { lookup: async () => [{ address: '127.0.0.1', family: 4 }], allowPrivate: (a) => a === '127.0.0.1' },
+    fetchOpts: { lookup: async () => [{ address: '127.0.0.1', family: 4 }], allowPrivate: (a) => a === '127.0.0.1', allowedPorts: [String(upstreamPort)] },
     options: { pingIntervalMs: 500, announceIntervalMs: 800, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000 },
   });
   await gw.start({ host: '127.0.0.1', port: 0 });
@@ -169,7 +166,7 @@ async function benchGateway() {
     a.addPeer(`127.0.0.1:${gw.node.listeningPort}`, { autoReconnect: false });
     for (let i = 0; i < 100 && a.gateways().length === 0; i++) await sleep(50);
     for (const size of [1024, 65536, 512 * 1024]) {
-      const url = `http://site.example:8080/blob?size=${size}`;
+      const url = `http://site.example:${upstreamPort}/blob?size=${size}`;
       await a.fetchUrl(url); // warmup
       const N = size >= 512 * 1024 ? 5 : 15;
       const times = [];
