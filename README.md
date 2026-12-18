@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>46 tests passing</code> · <code>R&amp;D prototype</code>
+  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>45 tests passing</code> · <code>R&amp;D prototype</code>
 </p>
 
 ---
@@ -36,7 +36,7 @@
 
 | المكوّن | الحالة | ملاحظات |
 |---|---|---|
-| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (46 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF |
+| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (45 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF |
 | CLI (`packages/cli`) | ✅ **يعمل** | `node`, `gateway`, `daemon`, `info` |
 | API محلي + SSE + Web UI (`apps/web`) | ✅ **يعمل** | لوحة الشبكة، متصفح عبر البوابة، إدارة العقد |
 | تطبيق سطح المكتب (`apps/desktop`) | 🟡 كود Electron جاهز | لم يُشغَّل هنا (لا شاشة في بيئة البناء) — شغّله على جهازك: `npm run start:no-sandbox -w @becetti/desktop` |
@@ -68,7 +68,7 @@
 # 1) تثبيت
 npm install
 
-# 2) الاختبارات (46 اختباراً حقيقياً: تشفير، توجيه، بوابة، SSRF)
+# 2) الاختبارات (45 اختباراً حقيقياً: تشفير، توجيه، بوابة، SSRF)
 npm test
 
 # 3) شبكة تجريبية محلية: 5 عقد + بوابة وهمية + واجهات ويب
@@ -102,7 +102,7 @@ node packages/cli/bin/becetti.mjs node --listen 0.0.0.0:46656 --peers ip1:46656,
 
 ## ما الذي يجعله «حقيقياً» وليس وهماً؟
 
-1. **كل شيء مُختبَر**: 46 اختباراً آلياً تغطي التشفير (Ed25519/X25519/ChaCha20-Poly1305/HKDF)،
+1. **كل شيء مُختبَر**: 45 اختباراً آلياً تغطي التشفير (Ed25519/X25519/ChaCha20-Poly1305/HKDF)،
    مصافحة Noise XX (بما فيها هجمات MITM والتزوير)، توقيع الحزم للمصدر ولكل قفزة، تعدد القفزات،
    الشفاء الذاتي عند قطع الروابط، إعادة الاتصال، حماية SSRF على البوابة، حدود المعدل.
 2. **أرقام قياس مُعلنة**: `node tools/benchmark.mjs` — انظر `docs/research/04-results.md`
@@ -137,7 +137,7 @@ node packages/cli/bin/becetti.mjs node --listen 0.0.0.0:46656 --peers ip1:46656,
 ## المستودع
 
 ```
-packages/funp-core/   نواة البروتوكول (المحرك، التشفير، الحزم، البوابة، SSRF) + 46 اختباراً
+packages/funp-core/   نواة البروتوكول (المحرك، التشفير، الحزم، البوابة، SSRF) + 45 اختباراً
 packages/cli/         أداة becetti (node/gateway/daemon/info) + الـ API المحلي + خادم الواجهة
 apps/web/             واجهة الويب (RTL عربية): لوحة الشبكة، متصفح عبر البوابة، العقد
 apps/desktop/         تطبيق Electron (Windows/Linux/macOS)
@@ -152,7 +152,7 @@ docs/research/        01-landscape، 02-legal-constraints، 03-economics، 04-re
 
 | الأمر | ماذا يفعل |
 |---|---|
-| `npm test` | كل الاختبارات (46) |
+| `npm test` | كل الاختبارات (45) |
 | `npm run bench` | قياسات حقيقية (زمن مصافحة، قفزات، 20 عقدة، بوابة) |
 | `npm run node -- ...` | تشغيل عقدة |
 | `npm run gateway -- ...` | تشغيل بوابة |

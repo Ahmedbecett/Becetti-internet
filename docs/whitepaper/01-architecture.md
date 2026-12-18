@@ -65,7 +65,7 @@ Becetti Internet مشروع لبناء **طبقة اتصال موزّعة** فو
 
 | المكوّن | المسار | الحالة |
 |---|---|---|
-| نواة البروتوكول | `packages/funp-core/src/` | ✅ منفّذ ومختبَر (46 اختباراً) |
+| نواة البروتوكول | `packages/funp-core/src/` | ✅ منفّذ ومختبَر (45 اختباراً) |
 | البوابة + حماية SSRF | `packages/funp-core/src/gateway.mjs`, `httpfetch.mjs`, `http-server.mjs` | ✅ منفّذ ومختبَر |
 | CLI | `packages/cli/bin/becetti.mjs` | ✅ يعمل (جرّب: `node packages/cli/bin/becetti.mjs info`) |
 | API محلي + SSE | `packages/cli/src/daemon.mjs` | ✅ يعمل |

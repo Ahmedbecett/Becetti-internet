@@ -21,6 +21,9 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { isPrivateHost } from './util.mjs';
 
+/** Standard web ports a gateway is willing to connect to (SSRF hardening). */
+export const DEFAULT_ALLOWED_PORTS = Object.freeze(['80', '443', '8080', '8443']);
+
 export class HttpFetchError extends Error {
   constructor(message, code = 'fetch_error') {
     super(message);
@@ -125,6 +128,7 @@ export async function fetchUrl(inputUrl, opts = {}) {
     blockedHosts = [],
     lookup = undefined, // test seam; production uses system DNS
     allowPrivate = false, // test seam; production must keep SSRF protection on
+    allowedPorts = DEFAULT_ALLOWED_PORTS, // test seam; production keeps standard web ports
   } = opts;
 
   const cleanMethod = String(method || 'GET').toUpperCase();
@@ -135,6 +139,7 @@ export async function fetchUrl(inputUrl, opts = {}) {
   let currentMethod = cleanMethod;
   let currentBody = body;
   let redirects = 0;
+  let redirectsLeft = Math.max(0, Math.min(maxRedirects, 8));
 
   for (;;) {
     let u;
@@ -147,7 +152,7 @@ export async function fetchUrl(inputUrl, opts = {}) {
       throw new HttpFetchError(`unsupported scheme: ${u.protocol}`, 'bad_scheme');
     }
     if (u.username || u.password) throw new HttpFetchError('credentials in URL are not allowed', 'bad_url');
-    if (u.port && !['80', '443', '8080', '8443'].includes(String(u.port))) {
+    if (u.port && !allowedPorts.includes(String(u.port))) {
       // keep it simple: only standard web ports (also protects against port scanning)
       throw new HttpFetchError(`port not allowed: ${u.port}`, 'blocked_port');
     }
@@ -200,7 +205,7 @@ export async function fetchUrl(inputUrl, opts = {}) {
         },
         (res) => {
           const status = res.statusCode || 0;
-          if (status >= 300 && status < 400 && res.headers.location && maxRedirects > 0) {
+          if (status >= 300 && status < 400 && res.headers.location && redirectsLeft > 0) {
             res.resume();
             if (done) return;
             done = true;
@@ -214,20 +219,27 @@ export async function fetchUrl(inputUrl, opts = {}) {
             resolve({ redirect: next, status });
             return;
           }
+          if (status >= 300 && status < 400 && res.headers.location && maxRedirects > 0 && redirectsLeft <= 0) {
+            // Redirect budget exhausted: surface a clear error instead of looping.
+            res.resume();
+            if (done) return;
+            done = true;
+            reject(new HttpFetchError(`too many redirects (>${maxRedirects})`, 'too_many_redirects'));
+            return;
+          }
           const chunks = [];
           let total = 0;
           let truncated = false;
           const limit = Math.max(0, Math.min(maxBytes, 8 * 1024 * 1024));
+          // Resolve only once the response has fully ended (or was destroyed
+          // on truncation), so the body and headers of the *first* upstream
+          // response are always the ones returned to the caller.
           res.on('data', (chunk) => {
             if (total + chunk.length > limit) {
               truncated = true;
               chunks.push(chunk.subarray(0, Math.max(0, limit - total)));
               total = limit;
               res.destroy();
-              if (!done) {
-                done = true;
-                resolve({ status, headers: sanitizeResponseHeaders(res.headers), body: Buffer.concat(chunks), truncated: true });
-              }
               return;
             }
             chunks.push(chunk);
@@ -238,10 +250,15 @@ export async function fetchUrl(inputUrl, opts = {}) {
             done = true;
             resolve({ status, headers: sanitizeResponseHeaders(res.headers), body: Buffer.concat(chunks), truncated });
           });
+          res.on('close', () => {
+            if (done) return;
+            done = true;
+            resolve({ status, headers: sanitizeResponseHeaders(res.headers), body: Buffer.concat(chunks), truncated });
+          });
           res.on('error', (err) => {
             if (done) return;
             done = true;
-            if (chunks.length) resolve({ status, headers: sanitizeResponseHeaders(res.headers), body: Buffer.concat(chunks), truncated: true });
+            if (truncated) resolve({ status, headers: sanitizeResponseHeaders(res.headers), body: Buffer.concat(chunks), truncated: true });
             else fail(err);
           });
         },
@@ -256,6 +273,7 @@ export async function fetchUrl(inputUrl, opts = {}) {
 
     if (result.redirect) {
       redirects++;
+      redirectsLeft--;
       current = result.redirect;
       // 303 and 301/302 on POST -> GET without body
       if (result.status === 303 || ((result.status === 301 || result.status === 302) && currentMethod === 'POST')) {
