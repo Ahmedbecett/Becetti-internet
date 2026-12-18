@@ -1,0 +1,1240 @@
+/**
+ * MeshNode — the FUNP engine.
+ *
+ * Responsibilities:
+ *   - accept/dial encrypted links (Noise XX over WebSocket/TCP)
+ *   - keep links alive (PING/PONG, RTT measurement, reconnect with backoff)
+ *   - exchange signed link-state ANNOUNCEs and maintain the topology graph
+ *   - compute source routes (Dijkstra over topology + on-demand ROUTE_REQ)
+ *   - forward packets hop-by-hop with per-hop authentication
+ *   - carry application requests/responses (REQ/RES) and notifications
+ *   - discover gateways and route requests to them
+ *   - expose metrics, events and a JSON status snapshot
+ */
+import os from 'node:os';
+import { Emitter, EWMA, LRUMap, createLogger, sleep } from './util.mjs';
+import { Identity } from './identity.mjs';
+import { SecureLink } from './link.mjs';
+import {
+  FrameType,
+  PacketType,
+  BROADCAST,
+  DEFAULTS,
+  NodeEvent,
+  PROTOCOL_VERSION,
+  MAX_HOPS,
+} from './constants.mjs';
+import {
+  createPacket,
+  forwardPacket,
+  validatePacket,
+  verifyOrigin,
+  verifySenderSignature,
+  PacketError,
+} from './packet.mjs';
+import { Topology } from './topology.mjs';
+import { WsNetwork, normalizeWsUrl } from './network.mjs';
+import { randomId, randomBytes, b64u } from './crypto.mjs';
+
+export class NoRouteError extends Error {}
+export class RequestTimeoutError extends Error {}
+
+export class MeshNode extends Emitter {
+  /**
+   * @param {object} opts
+   * @param {Identity} opts.identity
+   * @param {object} [opts.network] WsNetwork / BrowserNetwork (defaults to WsNetwork)
+   * @param {string} [opts.name]
+   * @param {object} [opts.options] overrides for DEFAULTS
+   * @param {object} [opts.logger]
+   * @param {object} [opts.gateway] gateway descriptor if this node is a gateway
+   */
+  constructor({ identity, network = null, name = '', options = {}, logger = null, gateway = null }) {
+    super();
+    if (!identity) throw new Error('MeshNode requires an identity');
+    this.identity = identity;
+    this.nodeId = identity.nodeId;
+    this.name = name || identity.label || this.nodeId.slice(0, 8);
+    this.options = { ...DEFAULTS, ...options };
+    const base = logger || createLogger(`node:${this.name}`, { level: process.env.FUNP_LOG || 'info' });
+    this.logger = typeof base.child === 'function' && base.scope !== this.name ? base.child(this.name) : base;
+    this._log = this.logger;
+    this.network = network || new WsNetwork({ logger: this._log });
+    this.gateway = gateway; // null or descriptor { name, services, ... }
+    this.topology = new Topology({
+      selfId: this.nodeId,
+      maxAgeMs: this.options.topoMaxAgeMs,
+      maxEntries: this.options.maxTopologyEntries,
+      logger: this._log,
+    });
+    /** @type {Map<string, object>} nodeId -> link record */
+    this.links = new Map();
+    /** @type {Map<string, object>} address -> {address, failures, timer, dialing, pinnedNodeId} */
+    this.peers = new Map();
+    /** @type {Map<string, {path:string[], expiresAt:number, cost:number, via:string}>} */
+    this.routes = new Map();
+    /** @type {Map<string, object>} pending requests by packet id */
+    this.pending = new Map();
+    this.requestHandlers = new Map();
+    this.seen = new LRUMap(this.options.seenCacheSize);
+    this.seenAnnounce = new LRUMap(this.options.seenCacheSize);
+    this.seenRouteReq = new LRUMap(this.options.seenCacheSize);
+    this.pendingPings = new Map();
+    this._announceSeq = 0;
+    this._timers = [];
+    this._started = false;
+    this._stopped = false;
+    this._listening = null;
+    this._stats = {
+      startedAt: 0,
+      linksUp: 0,
+      linksDown: 0,
+      handshakeFailures: 0,
+      packetsSent: 0,
+      packetsReceived: 0,
+      packetsForwarded: 0,
+      packetsDropped: {
+        invalid: 0,
+        badOriginSig: 0,
+        badHopSig: 0,
+        duplicate: 0,
+        ttl: 0,
+        noRoute: 0,
+        misrouted: 0,
+        overload: 0,
+      },
+      bytesSent: 0,
+      bytesReceived: 0,
+      requestsSent: 0,
+      requestsOk: 0,
+      requestsFailed: 0,
+      requestsTimedOut: 0,
+      announcesSent: 0,
+      announcesReceived: 0,
+      routeDiscoveries: 0,
+      reconnectAttempts: 0,
+      rttMs: new EWMA(0.25, 0),
+    };
+    // Make Emitter listener errors log through our logger
+    this.logger = this._log;
+  }
+
+  // -------------------------------------------------------------------------
+  // Lifecycle
+  // -------------------------------------------------------------------------
+
+  get listeningPort() {
+    return this._listening ? this._listening.port : null;
+  }
+
+  get started() {
+    return this._started;
+  }
+
+  /**
+   * Start the node.
+   * @param {{host?: string, port?: number}|false} [listen] false disables listening (dial-only node)
+   */
+  async start(listen = false) {
+    if (this._started) return this;
+    this._started = true;
+    this._stopped = false;
+    this._stats.startedAt = Date.now();
+    if (listen) {
+      const info = await this.network.listen(listen, (socket, connInfo) => {
+        this._acceptSocket(socket, connInfo);
+      });
+      this._listening = info;
+      this._log.info(`listening on ${info.host}:${info.port}`);
+    }
+    // periodic tasks
+    this._interval(this.options.pingIntervalMs, () => this._pingTick());
+    this._interval(this.options.announceIntervalMs, () => this._announceTick());
+    this._interval(Math.max(2000, Math.floor(this.options.topoMaxAgeMs / 3)), () => this._pruneTick());
+    this.emit(NodeEvent.STARTED, { nodeId: this.nodeId, port: this.listeningPort });
+    return this;
+  }
+
+  async stop() {
+    if (this._stopped) return;
+    this._stopped = true;
+    for (const t of this._timers) clearInterval(t);
+    this._timers = [];
+    for (const peer of this.peers.values()) {
+      if (peer.timer) clearTimeout(peer.timer);
+      peer.timer = null;
+    }
+    for (const [, rec] of this.links) {
+      try {
+        rec.link.close('shutdown');
+      } catch {}
+    }
+    this.links.clear();
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      this.pending.delete(id);
+      p.reject(new Error('node stopped'));
+    }
+    try {
+      await this.network.close();
+    } catch {}
+    this.emit(NodeEvent.STOPPED, { nodeId: this.nodeId });
+  }
+
+  _interval(ms, fn) {
+    const t = setInterval(() => {
+      try {
+        fn();
+      } catch (err) {
+        this._log.error(`timer error: ${err.stack || err.message}`);
+      }
+    }, ms);
+    if (t.unref) t.unref();
+    this._timers.push(t);
+    return t;
+  }
+
+  // -------------------------------------------------------------------------
+  // Peers & links
+  // -------------------------------------------------------------------------
+
+  /**
+   * Configure an outbound peer and keep trying to connect to it.
+   * @param {string} address "host:port" or "ws://host:port"
+   * @param {{pinNodeId?: string, autoReconnect?: boolean}} [opts]
+   */
+  addPeer(address, { pinNodeId = null, autoReconnect = true } = {}) {
+    const key = normalizeWsUrl(address);
+    let peer = this.peers.get(key);
+    if (!peer) {
+      peer = { address: key, failures: 0, timer: null, dialing: false, autoReconnect, pinNodeId, connected: false, everConnected: false };
+      this.peers.set(key, peer);
+    } else {
+      peer.autoReconnect = autoReconnect;
+      if (pinNodeId) peer.pinNodeId = pinNodeId;
+    }
+    this._dialPeer(peer);
+    return peer;
+  }
+
+  removePeer(address) {
+    const key = normalizeWsUrl(address);
+    const peer = this.peers.get(key);
+    if (!peer) return;
+    peer.autoReconnect = false;
+    if (peer.timer) clearTimeout(peer.timer);
+    this.peers.delete(key);
+    // close link if it belongs to this address
+    for (const [nodeId, rec] of this.links) {
+      if (rec.address === key) {
+        rec.link.close('peer removed');
+        this.links.delete(nodeId);
+      }
+    }
+  }
+
+  async _dialPeer(peer) {
+    if (peer.dialing || this._stopped) return;
+    peer.dialing = true;
+    if (peer.failures > 0 || peer.everConnected) this._stats.reconnectAttempts++;
+    let socket;
+    try {
+      socket = await this.network.dial(peer.address, { timeoutMs: 6000 });
+    } catch (err) {
+      peer.dialing = false;
+      peer.failures++;
+      this._log.debug(`dial ${peer.address} failed: ${err.message}`);
+      this._scheduleReconnect(peer);
+      return;
+    }
+    peer.dialing = false;
+    if (this._stopped) {
+      try {
+        socket.close();
+      } catch {}
+      return;
+    }
+    const link = new SecureLink({
+      socket,
+      initiator: true,
+      identity: this.identity,
+      expectedNodeId: peer.pinNodeId,
+      remoteAddr: peer.address,
+      handshakeTimeoutMs: this.options.handshakeTimeoutMs,
+      logger: this._log,
+    });
+    this._attachLink(link, { direction: 'out', address: peer.address, peer });
+  }
+
+  _scheduleReconnect(peer) {
+    if (!peer.autoReconnect || this._stopped) return;
+    if (peer.timer) return;
+    const delay = Math.min(this.options.reconnectMaxMs, this.options.reconnectBaseMs * 2 ** Math.min(peer.failures, 6));
+    const jitter = Math.floor(delay * 0.2 * Math.random());
+    peer.timer = setTimeout(() => {
+      peer.timer = null;
+      this._dialPeer(peer);
+    }, delay + jitter);
+    if (peer.timer.unref) peer.timer.unref();
+  }
+
+  _acceptSocket(socket, connInfo = {}) {
+    if (this._stopped) {
+      try {
+        socket.close();
+      } catch {}
+      return;
+    }
+    const link = new SecureLink({
+      socket,
+      initiator: false,
+      identity: this.identity,
+      remoteAddr: connInfo.remoteAddr || socket._remoteAddr || '',
+      handshakeTimeoutMs: this.options.handshakeTimeoutMs,
+      logger: this._log,
+    });
+    this._attachLink(link, { direction: 'in', address: `in:${connInfo.remoteAddr || 'unknown'}`, peer: null });
+  }
+
+  _attachLink(link, { direction, address, peer }) {
+    link.on('ready', (info) => this._onLinkReady(link, info, { direction, address, peer }));
+    link.on('closed', (info) => this._onLinkClosed(link, info));
+    link.on('link_error', (err) => this._log.debug(`link error: ${err.message}`));
+    link.on('handshake_error', (err) => this._log.warn(`handshake error (${direction}): ${err.message}`));
+    link.on('data', (packet) => {
+      try {
+        this._onPacket(packet, link);
+      } catch (err) {
+        this._log.error(`packet handler error: ${err.stack || err.message}`);
+      }
+    });
+    link.on('ping', (payload) => {
+      link.sendFrame(FrameType.PONG, payload ?? {});
+    });
+    link.on('pong', (payload) => {
+      const sent = this.pendingPings.get(payload?.n);
+      if (sent) {
+        this.pendingPings.delete(payload.n);
+        const rtt = Date.now() - sent;
+        link.rtt.push(rtt);
+        link.lastPong = Date.now();
+        const rec = this.links.get(link.peerNodeId);
+        if (rec && rec.link === link) this.topology.setLocalLink(link.peerNodeId, rtt);
+        this._stats.rttMs.push(rtt);
+      }
+    });
+  }
+
+  _onLinkReady(link, info, { direction, address, peer }) {
+    const nodeId = info.nodeId;
+    if (this._stopped) {
+      link.close('shutdown');
+      return;
+    }
+    const existing = this.links.get(nodeId);
+    if (existing) {
+      if (existing.link === link) return;
+      // Duplicate simultaneous link. Keep the older ready link, drop the new one.
+      this._log.debug(`duplicate link to ${nodeId.slice(0, 8)}; closing ${direction}`);
+      link.close('duplicate link');
+      return;
+    }
+    const record = {
+      nodeId,
+      link,
+      direction,
+      address,
+      peer,
+      createdAt: Date.now(),
+      rttMs: 0,
+    };
+    this.links.set(nodeId, record);
+    if (peer) {
+      peer.connected = true;
+      peer.everConnected = true;
+      peer.failures = 0;
+      peer.timer = null;
+    }
+    this.topology.setLocalLink(nodeId, link.rtt.samples ? link.rtt.value : 50);
+    this._stats.linksUp++;
+    this._log.info(`link up with ${nodeId.slice(0, 8)} (${direction}${address ? ' ' + address : ''})`);
+    this.emit(NodeEvent.LINK_UP, { nodeId, direction, address, sessionId: info.sessionId });
+    // Link-state behaviour: our neighbour list just changed, so originate a
+    // fresh ANNOUNCE and flood it (full TTL) — this both advertises us to the
+    // whole mesh and advertises the new adjacency, giving fast convergence.
+    this._originateAnnounce();
+  }
+
+  _onLinkClosed(link, info) {
+    const nodeId = link.peerNodeId;
+    if (nodeId) {
+      const rec = this.links.get(nodeId);
+      if (rec && rec.link === link) {
+        this.links.delete(nodeId);
+        this.topology.removeLocalLink(nodeId);
+        this._stats.linksDown++;
+        this._log.info(`link down with ${nodeId.slice(0, 8)} (${info.error ? info.error.message : 'closed'})`);
+        this.emit(NodeEvent.LINK_DOWN, { nodeId, error: info.error?.message || 'closed' });
+        // Topology changed: advertise the removed adjacency straight away.
+        this._invalidateRoutes();
+        if (!this._stopped) this._originateAnnounce();
+        if (rec.peer) {
+          rec.peer.connected = false;
+          this._scheduleReconnect(rec.peer);
+        }
+      }
+    }
+    this._stats.handshakeFailures += link.state === 'closed' && !link.readyAt ? 1 : 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // Heartbeat / announcements / pruning
+  // -------------------------------------------------------------------------
+
+  _pingTick() {
+    const now = Date.now();
+    for (const [nodeId, rec] of this.links) {
+      const link = rec.link;
+      if (!link.isReady) continue;
+      if (now - link.lastSeen > this.options.linkIdleTimeoutMs) {
+        this._log.warn(`link ${nodeId.slice(0, 8)} dead (no traffic for ${now - link.lastSeen}ms)`);
+        link.destroy(new Error('idle timeout'));
+        continue;
+      }
+      const n = randomId('p');
+      this.pendingPings.set(n, now);
+      link.sendFrame(FrameType.PING, { n });
+      // keep pendingPings bounded
+      if (this.pendingPings.size > 4096) {
+        const first = this.pendingPings.keys().next().value;
+        this.pendingPings.delete(first);
+      }
+    }
+  }
+
+  _announceTick() {
+    if (!this.links.size) return;
+    this._originateAnnounce();
+  }
+
+  _pruneTick() {
+    const removed = this.topology.prune();
+    if (removed) this._log.debug(`pruned ${removed} stale topology entries`);
+    const now = Date.now();
+    for (const [dst, r] of this.routes) {
+      if (r.expiresAt < now) this.routes.delete(dst);
+    }
+    this.emit(NodeEvent.ROUTE_CHANGE, { reason: 'prune' });
+  }
+
+  /** Drop cached routes that are no longer usable (called on link up/down). */
+  _invalidateRoutes() {
+    for (const [dst, r] of this.routes) {
+      if (!this._pathUsable(r.path)) this.routes.delete(dst);
+    }
+  }
+
+  _neighbors() {
+    return [...this.links.keys()];
+  }
+
+  /** Build the ANNOUNCE body for this node (caller signs it). */
+  _announceBody() {
+    this._announceSeq++;
+    return {
+      origin: this.nodeId,
+      seq: this._announceSeq,
+      neighbors: this._neighbors(),
+      gateway: !!this.gateway,
+      gatewayInfo: this.gateway ? this.gateway.info || null : null,
+      ts: Date.now(),
+      hops: 0,
+      protocol: PROTOCOL_VERSION,
+      name: this.name,
+    };
+  }
+
+  _originateAnnounce() {
+    const body = this._announceBody();
+    const packet = createPacket(this.identity, {
+      type: PacketType.ANNOUNCE,
+      src: this.nodeId,
+      dst: BROADCAST,
+      body,
+      route: [],
+      ttl: this.options.announceTtl ?? 8,
+    });
+    this._stats.announcesSent++;
+    this.seen.set(packet.id, Date.now());
+    this.seenAnnounce.set(`${this.nodeId}:${body.seq}`, Date.now());
+    this._flood(packet, null);
+  }
+
+  _sendAnnounceTo(nodeId) {
+    const rec = this.links.get(nodeId);
+    if (!rec) return;
+    const body = this._announceBody();
+    const packet = createPacket(this.identity, {
+      type: PacketType.ANNOUNCE,
+      src: this.nodeId,
+      dst: BROADCAST,
+      body,
+      route: [],
+      ttl: 1, // direct to neighbour only
+    });
+    this._stats.announcesSent++;
+    this.seen.set(packet.id, Date.now());
+    this.seenAnnounce.set(`${this.nodeId}:${body.seq}`, Date.now());
+    this._sendDirect(packet, rec.link);
+  }
+
+  /**
+   * Flood a broadcast packet to all neighbours except `exceptLink`.
+   * Re-signs per-hop with our identity and records ourselves in `hops`.
+   */
+  _flood(packet, exceptLink, ttlOverride = null) {
+    const ttl = ttlOverride !== null ? ttlOverride : packet.ttl;
+    let forwarded = null;
+    for (const rec of this.links.values()) {
+      if (rec.link === exceptLink || !rec.link.isReady) continue;
+      if (!forwarded) {
+        forwarded = forwardPacket(this.identity, packet, { route: [], ttl, recordHop: true });
+        this._stats.packetsForwarded++;
+      }
+      this._sendDirect(forwarded, rec.link);
+    }
+    return forwarded;
+  }
+
+  _sendDirect(packet, link) {
+    if (!link || !link.isReady) return false;
+    const ok = link.sendData(packet);
+    if (ok) {
+      this._stats.packetsSent++;
+      this._stats.bytesSent += packetByteSize(packet);
+      this.emit(NodeEvent.PACKET_OUT, { id: packet.id, type: packet.type, dst: packet.dst });
+    }
+    return ok;
+  }
+
+  // -------------------------------------------------------------------------
+  // Packet handling
+  // -------------------------------------------------------------------------
+
+  _onPacket(packet, link) {
+    this._stats.packetsReceived++;
+    this._stats.bytesReceived += packetByteSize(packet);
+    const senderNodeId = link.peerNodeId;
+    const v = validatePacket(packet);
+    if (!v.ok) {
+      this._stats.packetsDropped.invalid++;
+      this._log.debug(`drop invalid packet: ${v.error}`);
+      return;
+    }
+    if (!verifyOrigin(packet)) {
+      this._stats.packetsDropped.badOriginSig++;
+      this._log.warn(`drop packet ${packet.id}: bad origin signature from ${packet.src.slice(0, 8)}`);
+      return;
+    }
+    if (!verifySenderSignature(packet, senderNodeId)) {
+      this._stats.packetsDropped.badHopSig++;
+      this._log.warn(`drop packet ${packet.id}: bad sender signature (claimed sender ${senderNodeId.slice(0, 8)})`);
+      return;
+    }
+
+    const isBroadcast = packet.dst === BROADCAST;
+
+    // Dedup: announcements are deduped by (origin, seq) so they can be
+    // re-flooded after topology changes; everything else by packet id.
+    if (isBroadcast) {
+      if (packet.type === PacketType.ANNOUNCE) {
+        if (packet.src === this.nodeId) return; // our own announce came back
+        const body = packet.body || {};
+        const key = `${packet.src}:${body.seq}`;
+        if (this.seenAnnounce.has(key)) {
+          this._stats.packetsDropped.duplicate++;
+          return;
+        }
+      } else if (packet.type === PacketType.ROUTE_REQ) {
+        if (this.seenRouteReq.has(`${packet.src}:${packet.id}`)) {
+          this._stats.packetsDropped.duplicate++;
+          return;
+        }
+      } else {
+        if (this.seen.has(packet.id)) {
+          this._stats.packetsDropped.duplicate++;
+          return;
+        }
+        this.seen.set(packet.id, Date.now());
+      }
+      this._handleBroadcast(packet, senderNodeId, link);
+      return;
+    }
+
+    // ---- unicast (or unicast-typed) packet ----
+    if (this.seen.has(packet.id)) {
+      this._stats.packetsDropped.duplicate++;
+      return;
+    }
+    this.seen.set(packet.id, Date.now());
+
+    let route = packet.route;
+    let arrivedAtDestination = packet.dst === this.nodeId && route.length === 0;
+
+    if (route.length > 0) {
+      // Explicit source route: we must be the next hop.
+      if (route[0] !== this.nodeId) {
+        this._stats.packetsDropped.misrouted++;
+        this._log.debug(`drop misrouted packet ${packet.id}: next hop ${route[0].slice(0, 8)} != self`);
+        return;
+      }
+      route = route.slice(1);
+      arrivedAtDestination = route.length === 0 && packet.dst === this.nodeId;
+    }
+
+    if (arrivedAtDestination) {
+      this._deliverLocal(packet, senderNodeId);
+      return;
+    }
+
+    if (route.length === 0) {
+      // Not for us and no route left: undeliverable.
+      this._stats.packetsDropped.misrouted++;
+      this._sendRouteError(packet, senderNodeId, 'no_route', null);
+      return;
+    }
+
+    // Transit forwarding.
+    if (packet.ttl <= 1) {
+      this._stats.packetsDropped.ttl++;
+      return;
+    }
+    const nextHop = route[0];
+    const rec = this.links.get(nextHop);
+    if (!rec || !rec.link.isReady) {
+      this._stats.packetsDropped.noRoute++;
+      this._log.debug(`broken route for ${packet.id}: no link to ${nextHop.slice(0, 8)}`);
+      this._sendRouteError(packet, senderNodeId, 'link_down', nextHop);
+      return;
+    }
+    const fwd = forwardPacket(this.identity, packet, { route, ttl: packet.ttl - 1, recordHop: true });
+    if (this._sendDirect(fwd, rec.link)) {
+      this._stats.packetsForwarded++;
+      this.emit(NodeEvent.PACKET_OUT, { id: packet.id, type: packet.type, dst: packet.dst, forwarded: true });
+    }
+  }
+
+  _handleBroadcast(packet, senderNodeId, link) {
+    if (packet.type === PacketType.ANNOUNCE) {
+      const body = packet.body || {};
+      const key = `${packet.src}:${body.seq}`;
+      this.seenAnnounce.set(key, Date.now());
+      this._stats.announcesReceived++;
+      const changed = this.topology.applyAnnounce({ ...body, hops: packet.hops.length + 1 });
+      this._log.debug(`announce from ${packet.src.slice(0, 8)} seq=${body.seq} neighbors=${(body.neighbors || []).length} gw=${!!body.gateway}`);
+      if (changed) this.emit(NodeEvent.ROUTE_CHANGE, { reason: 'announce', origin: packet.src });
+      this.emit(NodeEvent.PEER_ANNOUNCE, { origin: packet.src, seq: body.seq, gateway: !!body.gateway });
+      // Flood onwards with TTL decremented (only if TTL allows).
+      if (packet.ttl > 1) {
+        this._flood(packet, link, packet.ttl - 1);
+      }
+      return;
+    }
+
+    if (packet.type === PacketType.ROUTE_REQ) {
+      this._handleRouteReq(packet, senderNodeId, link);
+      return;
+    }
+
+    if (packet.type === PacketType.ROUTE_ERR) {
+      // A route error for a request we originated
+      this._handleRouteErr(packet);
+      return;
+    }
+
+    if (packet.type === PacketType.NOTIFY) {
+      // Broadcast notifications are delivered locally and flooded once.
+      this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: true });
+      if (packet.ttl > 1) this._flood(packet, link, packet.ttl - 1);
+      return;
+    }
+
+    // Unknown broadcast type: flood if TTL permits so extensions can propagate.
+    if (packet.ttl > 1) this._flood(packet, link, packet.ttl - 1);
+  }
+
+  /** A packet addressed to us. */
+  _deliverLocal(packet, senderNodeId) {
+    const type = packet.type;
+    if (type === PacketType.REQ) {
+      this._handleRequest(packet);
+    } else if (type === PacketType.RES) {
+      this._handleResponse(packet);
+    } else if (type === PacketType.ROUTE_REP) {
+      this._handleRouteRep(packet);
+    } else if (type === PacketType.ROUTE_ERR) {
+      this._handleRouteErr(packet);
+    } else if (type === PacketType.NOTIFY) {
+      this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: false });
+    } else if (type === PacketType.ANNOUNCE) {
+      // unicast announce (direct neighbour exchange)
+      const body = packet.body || {};
+      const key = `${packet.src}:${body.seq}`;
+      if (!this.seenAnnounce.has(key)) {
+        this.seenAnnounce.set(key, Date.now());
+        this._stats.announcesReceived++;
+        const changed = this.topology.applyAnnounce({ ...body });
+        if (changed) this.emit(NodeEvent.ROUTE_CHANGE, { reason: 'announce', origin: packet.src });
+        this.emit(NodeEvent.PEER_ANNOUNCE, { origin: packet.src, seq: body.seq, gateway: !!body.gateway });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Route discovery (on-demand, DSR-like)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Flood a ROUTE_REQ looking for `target`.
+   * Resolves with a path (array of node ids) or null on timeout.
+   */
+  discoverRoute(target, { timeoutMs = this.options.routeDiscoveryTimeoutMs, ttl = this.options.routeReqTtl ?? DEFAULTS.routeReqTtl ?? 8 } = {}) {
+    if (this.links.has(target)) return Promise.resolve([target]);
+    const maxTtl = Math.min(this.options.routeReqMaxTtl ?? 8, 16);
+    const packet = createPacket(this.identity, {
+      type: PacketType.ROUTE_REQ,
+      src: this.nodeId,
+      dst: BROADCAST,
+      body: { target },
+      route: [],
+      ttl: Math.min(ttl, maxTtl),
+    });
+    this._stats.routeDiscoveries++;
+    this.seen.set(packet.id, Date.now());
+    const routeKey = `disc:${packet.id}`;
+    return new Promise((resolve) => {
+      const entry = {
+        target,
+        resolve,
+        timer: setTimeout(() => {
+          this.pending.delete(routeKey);
+          resolve(null);
+        }, timeoutMs),
+      };
+      if (entry.timer.unref) entry.timer.unref();
+      this.pending.set(routeKey, entry);
+      this._flood(packet, null);
+    });
+  }
+
+  _handleRouteReq(packet, senderNodeId, link) {
+    const body = packet.body || {};
+    const target = body.target;
+    if (!target) return;
+    const reqKey = `${packet.src}:${packet.id}`;
+    if (!this.seenRouteReq.has(reqKey)) {
+      this.seenRouteReq.set(reqKey, Date.now());
+      // path from origin to us = packet.hops (in order)
+      const pathFromOrigin = [...packet.hops];
+      if (target === this.nodeId) {
+        // We are the target: reply along the reverse path.
+        this._sendRouteRep(packet, pathFromOrigin, [this.nodeId]);
+        return;
+      }
+      // Do we know a route to the target? Answer on behalf of it.
+      const known = this.topology.pathTo(target);
+      if (known && known.length) {
+        this._sendRouteRep(packet, pathFromOrigin, [this.nodeId, ...known]);
+        // Continue flooding too (target may send a fresher/optimal reply).
+      }
+    }
+    if (packet.ttl > 1) this._flood(packet, link, packet.ttl - 1);
+  }
+
+  _sendRouteRep(reqPacket, pathFromOrigin, pathFromResponder) {
+    // Reply route: reverse of the path the request took, excluding the origin
+    // (which is the final destination of the reply).
+    const replyRoute = [...pathFromOrigin].reverse();
+    const fullPath = pathFromOrigin.length ? [...pathFromOrigin, ...pathFromResponder] : [...pathFromResponder];
+    const rep = createPacket(this.identity, {
+      type: PacketType.ROUTE_REP,
+      src: this.nodeId,
+      dst: reqPacket.src,
+      route: replyRoute,
+      ttl: replyRoute.length + 2,
+      body: { re: reqPacket.id, target: reqPacket.body?.target, path: fullPath },
+    });
+    if (replyRoute.length === 0) {
+      // Origin should always be present in `hops`, but stay defensive: if it is
+      // a direct neighbour, send the reply straight over that link.
+      const direct = this.links.get(reqPacket.src);
+      if (!direct) return;
+      const signed = forwardPacket(this.identity, rep, { route: [], ttl: rep.ttl, recordHop: false });
+      this._sendDirect(signed, direct.link);
+      return;
+    }
+    const firstHop = replyRoute[0];
+    const rec = this.links.get(firstHop);
+    if (!rec) return;
+    // Record that we are sending from ourselves: forwardPacket style signature
+    const fwd = forwardPacket(this.identity, rep, { route: replyRoute, ttl: replyRoute.length + 1, recordHop: false });
+    this._sendDirect(fwd, rec.link);
+  }
+
+  _handleRouteRep(packet) {
+    const body = packet.body || {};
+    let found = Array.isArray(body.path) ? body.path.filter((x) => typeof x === 'string') : null;
+    if (!found || found.length < 2) return;
+    const target = body.target || found[found.length - 1];
+    if (found[found.length - 1] !== target) return;
+    // Security: the discovered path must start with us (the requester), end at
+    // the target, and include the node that signed/answered the ROUTE_REP.
+    if (found[0] !== this.nodeId) return;
+    if (!found.includes(packet.src)) return;
+    // Store as a route usable by us: drop our own id, drop consecutive duplicates.
+    const routePath = found.slice(1).filter((x, i, arr) => i === 0 || x !== arr[i - 1]);
+    if (!routePath.length || routePath[routePath.length - 1] !== target) return;
+    found = [this.nodeId, ...routePath];
+    this._installRoute(target, routePath, { via: 'discovered', ttlMs: this.options.routeCacheTtlMs, cost: routePath.length });
+    const key = `disc:${body.re}`;
+    const pending = this.pending.get(key);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pending.delete(key);
+      pending.resolve(routePath);
+    }
+    this.emit(NodeEvent.ROUTE_CHANGE, { reason: 'route_rep', target, path: found });
+  }
+
+  _installRoute(dst, path, { via = 'topo', ttlMs = this.options.routeCacheTtlMs, cost = path.length } = {}) {
+    if (!Array.isArray(path) || !path.length || path[path.length - 1] !== dst) return;
+    const clean = path.filter((x, i) => i === 0 || x !== path[i - 1]);
+    this.routes.set(dst, { path: clean, expiresAt: Date.now() + ttlMs, cost, via });
+  }
+
+  _sendRouteError(packet, senderNodeId, reason, failedHop) {
+    if (packet.type === PacketType.ROUTE_ERR || packet.type === PacketType.ROUTE_REP) return;
+    if (!this.links.has(packet.src) && !this.topology.pathTo(packet.src)) return;
+    const path = this.topology.pathTo(packet.src);
+    if (!path || !path.length) return;
+    const err = createPacket(this.identity, {
+      type: PacketType.ROUTE_ERR,
+      src: this.nodeId,
+      dst: packet.src,
+      route: path,
+      ttl: path.length + 2,
+      body: { ref: packet.id, reason, failedHop, originalSrc: packet.src },
+    });
+    this._sendAlong(path, err);
+    void senderNodeId;
+  }
+
+  _handleRouteErr(packet) {
+    const body = packet.body || {};
+    const ref = body.ref;
+    if (!ref) return;
+    // If the error refers to an in-flight request, fail fast so the caller can retry.
+    const pending = this.pending.get(ref);
+    if (pending) {
+      pending.lastError = body.reason;
+      if (pending.onRouteError) pending.onRouteError(body);
+      return;
+    }
+    this.emit(NodeEvent.ROUTE_CHANGE, { reason: 'route_err', ref, failedHop: body.failedHop, from: packet.src });
+  }
+
+  // -------------------------------------------------------------------------
+  // Routing
+  // -------------------------------------------------------------------------
+
+  /**
+   * Resolve a route to `dst`: direct link > cached route > topology path >
+   * on-demand discovery.
+   * @returns {Promise<string[]>} list of node ids (first hop first), ends with dst
+   */
+  async resolveRoute(dst) {
+    if (dst === this.nodeId) return [];
+    if (this.links.has(dst)) return [dst];
+    const cached = this.routes.get(dst);
+    if (cached && cached.expiresAt > Date.now() && this._pathUsable(cached.path)) {
+      return cached.path;
+    }
+    const topo = this.topology.pathTo(dst);
+    if (topo && topo.length) {
+      this._installRoute(dst, topo, { via: 'topo', ttlMs: Math.min(this.options.routeCacheTtlMs, 30000), cost: topo.length });
+      return topo;
+    }
+    this.routes.delete(dst);
+    const discovered = await this.discoverRoute(dst);
+    if (discovered && discovered.length) return discovered;
+    throw new NoRouteError(`no route to ${dst.slice(0, 12)}`);
+  }
+
+  _pathUsable(path) {
+    if (!path.length) return false;
+    if (!this.links.has(path[0])) return false;
+    // If there are intermediate hops, verify they're still known (and not expired
+    // from topology) when path length > 1.
+    if (path.length > 1) {
+      for (let i = 0; i < path.length - 1; i++) {
+        const hop = path[i];
+        if (i === 0) continue;
+        if (!this.topology.nodes.has(hop) && !this.links.has(hop)) return false;
+      }
+    }
+    return true;
+  }
+
+  _sendAlong(path, packet) {
+    // path excludes self, ends with dst
+    const firstHop = path[0];
+    const rec = this.links.get(firstHop);
+    if (!rec || !rec.link.isReady) throw new NoRouteError(`no link to first hop ${firstHop.slice(0, 8)}`);
+    const framed = { ...packet, route: path };
+    // Sign with our identity for the immediate sender and record ourselves in
+    // `hops` so the destination can reply along the reverse path.
+    const signed = forwardPacket(this.identity, framed, { route: path, ttl: packet.ttl, recordHop: true });
+    const ok = this._sendDirect(signed, rec.link);
+    if (!ok) throw new NoRouteError('link send failed');
+    return signed;
+  }
+
+  /**
+   * Send a packet to dst, resolving and retrying routes as needed.
+   * @returns {Promise<object>} the signed packet actually sent
+   */
+  async sendPacketTo(dst, buildPacket, { retries = 2 } = {}) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      let path;
+      try {
+        path = await this.resolveRoute(dst);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries) {
+          await sleep(150 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+      if (!path.length) {
+        // dst is self: deliver locally
+        const p = buildPacket([]);
+        this._deliverLocal(p, this.nodeId);
+        return p;
+      }
+      try {
+        const packet = buildPacket(path);
+        const sent = this._sendAlong(path, packet);
+        return sent;
+      } catch (err) {
+        lastErr = err;
+        // Route went stale — drop cache and retry with a fresh one.
+        this.routes.delete(dst);
+        if (attempt < retries) await sleep(150 * (attempt + 1));
+      }
+    }
+    throw lastErr || new NoRouteError(`no route to ${dst.slice(0, 12)}`);
+  }
+
+  // -------------------------------------------------------------------------
+  // Application API: request / response / notify
+  // -------------------------------------------------------------------------
+
+  /** Register a handler for inbound requests on a service name. */
+  onRequest(service, handler) {
+    // handler({ from, service, payload, reply, packet }) => Promise<any> | any
+    this.requestHandlers.set(service, handler);
+    return () => this.requestHandlers.delete(service);
+  }
+
+  /**
+   * Send a request to dst and await the response.
+   * @param {string} dst
+   * @param {{service: string, payload: any, timeoutMs?: number, ttl?: number}} opts
+   */
+  async request(dst, { service, payload = null, timeoutMs = this.options.requestTimeoutMs, ttl = this.options.defaultTtl ?? 12 }) {
+    if (dst === this.nodeId) throw new Error('request to self is not supported');
+    this._stats.requestsSent++;
+    const reqId = b64u.enc(randomBytes(9));
+    const responsePromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId);
+        this._stats.requestsTimedOut++;
+        reject(new RequestTimeoutError(`request ${service} to ${dst.slice(0, 8)} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      if (timer.unref) timer.unref();
+      const entry = { resolve, reject, timer, dst, service, reqId };
+      entry.onRouteError = () => {}; // let the timeout handle it, or could retry
+      this.pending.set(reqId, entry);
+    });
+
+    try {
+      const self = this;
+      await (async function sendWithTtl() {
+        // Route length is only known after resolution; TTL must cover the full
+        // path, so we resolve first, then build the packet with the right TTL.
+        const path = await self.resolveRoute(dst);
+        if (!path.length) throw new NoRouteError('destination is self');
+        const packet = createPacket(self.identity, {
+          type: PacketType.REQ,
+          id: reqId,
+          src: self.nodeId,
+          dst,
+          route: path,
+          ttl: Math.max(ttl, path.length + 2),
+          body: { service, payload },
+        });
+        self._sendAlong(path, packet);
+      })();
+    } catch (err) {
+      const p = this.pending.get(reqId);
+      if (p) {
+        clearTimeout(p.timer);
+        this.pending.delete(reqId);
+      }
+      this._stats.requestsFailed++;
+      throw err;
+    }
+
+    try {
+      const res = await responsePromise;
+      this._stats.requestsOk++;
+      return res;
+    } catch (err) {
+      this._stats.requestsFailed++;
+      throw err;
+    }
+  }
+
+  /**
+   * Send a one-way notification to dst.
+   * Broadcast: pass dst = '*' to flood.
+   */
+  async notify(dst, { topic = null, payload = null, ttl = this.options.defaultTtl ?? 12 } = {}) {
+    if (dst === BROADCAST) {
+      const packet = createPacket(this.identity, {
+        type: PacketType.NOTIFY,
+        src: this.nodeId,
+        dst: BROADCAST,
+        route: [],
+        ttl,
+        body: { topic, payload },
+      });
+      this.seen.set(packet.id, Date.now());
+      this._flood(packet, null);
+      return packet.id;
+    }
+    // Resolve first so TTL covers the full path length.
+    const path = await this.resolveRoute(dst);
+    if (!path.length) throw new NoRouteError('destination is self');
+    const packet = createPacket(this.identity, {
+      type: PacketType.NOTIFY,
+      src: this.nodeId,
+      dst,
+      route: path,
+      ttl: Math.max(ttl, path.length + 2),
+      body: { topic, payload },
+    });
+    this._sendAlong(path, packet);
+    return packet.id;
+  }
+
+  _handleRequest(packet) {
+    const { service, payload } = packet.body || {};
+    const from = packet.src;
+    const reqId = packet.id;
+    this.emit(NodeEvent.REQUEST, { from, service, payload, id: reqId });
+
+    const sendResponse = async (ok, payloadOut, error = null) => {
+      // Response routes back along the reverse of the path the request took.
+      const reversePath = [...packet.hops].reverse();
+      const replyPacket = (path) =>
+        createPacket(this.identity, {
+          type: PacketType.RES,
+          id: b64u.enc(randomBytes(9)),
+          src: this.nodeId,
+          dst: from,
+          route: path,
+          ttl: path.length + 3,
+          body: { re: reqId, ok, payload: payloadOut ?? null, error },
+        });
+      if (reversePath.length === 0) {
+        // requester is a direct neighbour
+        const p = replyPacket([]);
+        this._deliverLocal(p, this.nodeId);
+        return;
+      }
+      try {
+        const rec = this.links.get(reversePath[0]);
+        if (!rec) throw new NoRouteError('reply path broken');
+        const p = replyPacket(reversePath);
+        const signed = forwardPacket(this.identity, p, { route: reversePath, ttl: reversePath.length + 3, recordHop: false });
+        this._sendDirect(signed, rec.link);
+      } catch (err) {
+        // Fall back to topology routing
+        try {
+          await this.sendPacketTo(from, (path) => replyPacket(path));
+        } catch (err2) {
+          this._log.debug(`could not send response to ${from.slice(0, 8)}: ${err2.message}`);
+        }
+      }
+    };
+
+    const handler = this.requestHandlers.get(service);
+    if (!handler) {
+      // Built-in: "ping" service
+      if (service === 'ping') {
+        sendResponse(true, { pong: true, nodeId: this.nodeId, name: this.name, time: Date.now(), echo: payload });
+        return;
+      }
+      if (service === 'identify') {
+        sendResponse(true, {
+          nodeId: this.nodeId,
+          name: this.name,
+          protocol: PROTOCOL_VERSION,
+          gateway: !!this.gateway,
+          gatewayInfo: this.gateway?.info || null,
+          neighbors: this._neighbors(),
+          uptimeMs: Date.now() - this._stats.startedAt,
+        });
+        return;
+      }
+      sendResponse(false, null, `unknown service: ${service}`);
+      return;
+    }
+    Promise.resolve()
+      .then(() => handler({ from, service, payload, reply: (out) => sendResponse(true, out), fail: (err) => sendResponse(false, null, String(err?.message || err)), packet }))
+      .then((result) => {
+        // If the handler returned a value and did not call reply() explicitly, reply with it.
+        if (result !== undefined && !result?.__handled) sendResponse(true, result ?? null);
+      })
+      .catch((err) => {
+        sendResponse(false, null, String(err?.message || err));
+      });
+  }
+
+  _handleResponse(packet) {
+    const body = packet.body || {};
+    const re = body.re;
+    if (!re) return;
+    const pending = this.pending.get(re);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(re);
+    if (body.ok) pending.resolve(body.payload ?? null);
+    else pending.reject(new Error(body.error || 'remote error'));
+  }
+
+  // -------------------------------------------------------------------------
+  // Gateways & HTTP
+  // -------------------------------------------------------------------------
+
+  /** List gateways known to the mesh (closest first). */
+  gateways() {
+    return this.topology.gatewayNodes();
+  }
+
+  /** Pick the best gateway, optionally using a shared per-mesh rule. */
+  pickGateway() {
+    const list = this.gateways().filter((g) => Number.isFinite(g.cost));
+    if (!list.length) return null;
+    return list[0];
+  }
+
+  /**
+   * Fetch an http(s) URL through the mesh via a gateway node.
+   * @param {string} url
+   * @param {{method?: string, headers?: Record<string,string>, body?: string|Buffer, timeoutMs?: number, maxBytes?: number, gatewayNodeId?: string}} [opts]
+   */
+  async fetchUrl(url, opts = {}) {
+    const gw = opts.gatewayNodeId || this.pickGateway()?.nodeId;
+    if (!gw) throw new NoRouteError('no gateway available in the mesh');
+    const payload = {
+      url,
+      method: (opts.method || 'GET').toUpperCase(),
+      headers: opts.headers || {},
+      body: opts.body ? Buffer.from(opts.body).toString('base64') : null,
+      maxBytes: opts.maxBytes ?? 2 * 1024 * 1024,
+    };
+    const res = await this.request(gw, {
+      service: 'gateway.http',
+      payload,
+      timeoutMs: opts.timeoutMs ?? 30000,
+    });
+    if (!res || typeof res !== 'object') throw new Error('malformed gateway response');
+    const bodyBuf = res.body ? Buffer.from(res.body, 'base64') : Buffer.alloc(0);
+    return {
+      status: res.status,
+      headers: res.headers || {},
+      body: bodyBuf,
+      truncated: !!res.truncated,
+      via: gw,
+    };
+  }
+
+  /** Convenience: GET a URL as text. */
+  async fetchText(url, opts = {}) {
+    const res = await this.fetchUrl(url, opts);
+    return { status: res.status, headers: res.headers, text: res.body.toString('utf8'), via: res.via, truncated: res.truncated };
+  }
+
+  // -------------------------------------------------------------------------
+  // Status / metrics
+  // -------------------------------------------------------------------------
+
+  stats() {
+    return {
+      nodeId: this.nodeId,
+      name: this.name,
+      uptimeMs: Date.now() - this._stats.startedAt,
+      links: this.links.size,
+      ...this._stats,
+      rttMs: this._stats.rttMs.value,
+    };
+  }
+
+  status() {
+    return {
+      nodeId: this.nodeId,
+      name: this.name,
+      listening: this._listening ? `${this._listening.host}:${this._listening.port}` : null,
+      gateway: !!this.gateway,
+      links: [...this.links.values()].map((r) => ({
+        nodeId: r.nodeId,
+        direction: r.direction,
+        address: r.address,
+        rttMs: Math.round(r.link.rtt.samples ? r.link.rtt.value : 0),
+        bytesIn: r.link.bytesIn,
+        bytesOut: r.link.bytesOut,
+        framesIn: r.link.framesIn,
+        framesOut: r.link.framesOut,
+        sessionId: r.link.sessionId,
+      })),
+      topology: this.topology.snapshot(),
+      gateways: this.gateways().map((g) => ({ nodeId: g.nodeId, cost: Number.isFinite(g.cost) ? Math.round(g.cost * 10) / 10 : null, info: g.gatewayInfo })),
+      routes: [...this.routes.entries()].map(([dst, r]) => ({ dst, hops: r.path.length, via: r.via, expiresInMs: r.expiresAt - Date.now() })),
+      stats: this.stats(),
+    };
+  }
+}
+
+function packetByteSize(p) {
+  try {
+    return Buffer.byteLength(JSON.stringify(p), 'utf8');
+  } catch {
+    return 0;
+  }
+}
+
+/** Local non-loopback IPv4 addresses of this machine (best effort). */
+export function localAddresses() {
+  const out = [];
+  const ifaces = os.networkInterfaces();
+  for (const [name, list] of Object.entries(ifaces)) {
+    for (const addr of list || []) {
+      if (addr.family === 'IPv4' && !addr.internal) out.push({ name, address: addr.address });
+    }
+  }
+  return out;
+}
