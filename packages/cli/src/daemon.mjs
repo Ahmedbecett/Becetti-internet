@@ -47,10 +47,10 @@ function readBody(req, limit = 4 * 1024 * 1024) {
   });
 }
 
-export async function daemonApi({ node, host = '127.0.0.1', port = 46657 }) {
-  const server = http.createServer(async (req, res) => {
+export function createDaemonHandler({ node }) {
+  return async function daemonHandler(req, res) {
     try {
-      const url = new URL(req.url, `http://${host}:${port}`);
+      const url = new URL(req.url, 'http://localhost');
       const p = url.pathname;
 
       if (req.method === 'OPTIONS') {
@@ -207,7 +207,11 @@ st();setInterval(st,3000);
       if (!res.headersSent) json(res, 500, { error: err.message });
       else res.end();
     }
-  });
+  };
+}
+
+export async function daemonApi({ node, host = '127.0.0.1', port = 46657 }) {
+  const server = http.createServer(createDaemonHandler({ node }));
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, resolve);

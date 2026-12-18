@@ -25,6 +25,7 @@ import {
   PROTOCOL_VERSION,
 } from '@becetti/funp-core';
 import { daemonApi } from '../src/daemon.mjs';
+import { createUiServer } from '../src/ui-server.mjs';
 
 const DEFAULT_DATA_DIR = path.join(os.homedir(), '.becetti');
 
@@ -113,10 +114,10 @@ export async function runNode(args = {}) {
   let web = null;
   if (args['web-port']) {
     try {
-      web = await daemonApi({ node, host: args['web-host'] || '127.0.0.1', port: Number(args['web-port']) });
-      console.log(`local api    : http://${web.host}:${web.port}  (JSON API + web portal)`);
+      web = await createUiServer({ node, host: args['web-host'] || '127.0.0.1', port: Number(args['web-port']) });
+      console.log(`local ui+api : http://${web.host}:${web.port}  (web UI + JSON API + /proxy)`);
     } catch (err) {
-      console.error(`could not start local api: ${err.message}`);
+      console.error(`could not start local ui: ${err.message}`);
     }
   }
 
@@ -189,10 +190,10 @@ export async function runDaemon(args = {}) {
   const peers = parseList(args.peers);
   for (const p of peers) node.addPeer(p);
 
-  const api = await daemonApi({ node, host: localHost, port: localPort });
+  const api = await createUiServer({ node, host: localHost, port: localPort });
   console.log(`node id      : ${node.nodeId}`);
   console.log(`mesh port    : ${host}:${node.listeningPort}`);
-  console.log(`local api    : http://${localHost}:${api.port}  (JSON API + web portal, 127.0.0.1 only)`);
+  console.log(`local ui+api : http://${localHost}:${api.port}  (web UI + JSON API, loopback only)`);
   console.log(`peers        : ${peers.join(', ') || '(none)'}`);
   wireShutdown(async () => {
     await api.close();
