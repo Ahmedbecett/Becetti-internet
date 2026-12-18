@@ -80,6 +80,8 @@ export class MeshNode extends Emitter {
     this.seenAnnounce = new LRUMap(this.options.seenCacheSize);
     this.seenRouteReq = new LRUMap(this.options.seenCacheSize);
     this.pendingPings = new Map();
+    /** agentId -> timestamp of last flood we relayed for it (flood gate) */
+    this._floodGate = new Map();
     this._announceSeq = 0;
     this._timers = [];
     this._started = false;
@@ -414,7 +416,24 @@ export class MeshNode extends Emitter {
 
   _announceTick() {
     if (!this.links.size) return;
-    this._originateAnnounce();
+    // Periodic refresh is neighbour-local (TTL 1, no flooding): far cheaper
+    // than re-flooding the whole network; link up/down still flood instantly
+    // for fast convergence.
+    const body = this._announceBody();
+    const packet = createPacket(this.identity, {
+      type: PacketType.ANNOUNCE,
+      src: this.nodeId,
+      dst: BROADCAST,
+      body,
+      route: [],
+      ttl: 1,
+    });
+    this._stats.announcesSent++;
+    this.seen.set(packet.id, Date.now());
+    this.seenAnnounce.set(`${this.nodeId}:${body.seq}`, Date.now());
+    for (const rec of this.links.values()) {
+      if (rec.link.isReady) this._sendDirect(packet, rec.link);
+    }
   }
 
   _pruneTick() {
@@ -456,6 +475,8 @@ export class MeshNode extends Emitter {
 
   _originateAnnounce() {
     const body = this._announceBody();
+    const floodId = randomId('f');
+    body.flood = floodId;
     const packet = createPacket(this.identity, {
       type: PacketType.ANNOUNCE,
       src: this.nodeId,
@@ -468,6 +489,32 @@ export class MeshNode extends Emitter {
     this.seen.set(packet.id, Date.now());
     this.seenAnnounce.set(`${this.nodeId}:${body.seq}`, Date.now());
     this._flood(packet, null);
+  }
+
+  /**
+   * Flood gate: allow relaying a broadcast flood from `origin` for a given
+   * `floodId` at most once per (origin, window). Prevents broadcast storms in
+   * dense meshes (the same origin re-floods (announceIntervalMs * 2) later
+   * with a new floodId, which passes the gate again).
+   */
+  _floodAllowed(origin, floodId) {
+    const now = Date.now();
+    const windowMs = Math.max(2000, this.options.announceIntervalMs * 2);
+    const entries = this._floodGate.get(origin) || new Map();
+    const last = entries.get(floodId);
+    if (last !== undefined && now - last < windowMs) return false;
+    entries.set(floodId, now);
+    // Bound memory: at most 16 flood ids per origin, at most 256 origins
+    if (entries.size > 16) {
+      const oldest = entries.keys().next().value;
+      entries.delete(oldest);
+    }
+    this._floodGate.set(origin, entries);
+    if (this._floodGate.size > 256) {
+      const oldestOrigin = this._floodGate.keys().next().value;
+      this._floodGate.delete(oldestOrigin);
+    }
+    return true;
   }
 
   _sendAnnounceTo(nodeId) {
@@ -634,8 +681,10 @@ export class MeshNode extends Emitter {
       this._log.debug(`announce from ${packet.src.slice(0, 8)} seq=${body.seq} neighbors=${(body.neighbors || []).length} gw=${!!body.gateway}`);
       if (changed) this.emit(NodeEvent.ROUTE_CHANGE, { reason: 'announce', origin: packet.src });
       this.emit(NodeEvent.PEER_ANNOUNCE, { origin: packet.src, seq: body.seq, gateway: !!body.gateway });
-      // Flood onwards with TTL decremented (only if TTL allows).
-      if (packet.ttl > 1) {
+      // Flood onwards with TTL decremented (only if TTL allows and the flood
+      // gate permits: at most once per (origin, floodId) per node-window).
+      const floodId = body.flood || packet.id;
+      if (packet.ttl > 1 && this._floodAllowed(packet.src, floodId)) {
         this._flood(packet, link, packet.ttl - 1);
       }
       return;
@@ -655,7 +704,7 @@ export class MeshNode extends Emitter {
     if (packet.type === PacketType.NOTIFY) {
       // Broadcast notifications are delivered locally and flooded once.
       this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: true });
-      if (packet.ttl > 1) this._flood(packet, link, packet.ttl - 1);
+      if (packet.ttl > 1 && this._floodAllowed(packet.src, packet.id)) this._flood(packet, link, packet.ttl - 1);
       return;
     }
 
@@ -748,7 +797,7 @@ export class MeshNode extends Emitter {
         // Continue flooding too (target may send a fresher/optimal reply).
       }
     }
-    if (packet.ttl > 1) this._flood(packet, link, packet.ttl - 1);
+    if (packet.ttl > 1 && this._floodAllowed(packet.src, packet.id)) this._flood(packet, link, packet.ttl - 1);
   }
 
   _sendRouteRep(reqPacket, pathFromOrigin, pathFromResponder) {
@@ -1049,7 +1098,7 @@ export class MeshNode extends Emitter {
     const sendResponse = async (ok, payloadOut, error = null) => {
       // Response routes back along the reverse of the path the request took.
       const reversePath = [...packet.hops].reverse();
-      const replyPacket = (path) =>
+      const replyPacket = (path, body) =>
         createPacket(this.identity, {
           type: PacketType.RES,
           id: b64u.enc(randomBytes(9)),
@@ -1057,26 +1106,45 @@ export class MeshNode extends Emitter {
           dst: from,
           route: path,
           ttl: path.length + 3,
-          body: { re: reqId, ok, payload: payloadOut ?? null, error },
+          body: { re: reqId, ...body },
         });
-      if (reversePath.length === 0) {
-        // requester is a direct neighbour
-        const p = replyPacket([]);
-        this._deliverLocal(p, this.nodeId);
-        return;
+
+      // Responses larger than MAX_RES_CHUNK_CHARS are split into several RES
+      // packets carrying string parts of the JSON-encoded payload; the
+      // requester reassembles them (see _handleResponse).
+      let bodies;
+      const json = JSON.stringify(payloadOut ?? null);
+      if (json.length <= this.options.maxResponseChunkChars) {
+        bodies = [{ ok, payload: payloadOut ?? null, error }];
+      } else {
+        const total = Math.ceil(json.length / this.options.maxResponseChunkChars);
+        bodies = [];
+        for (let i = 0; i < total; i++) {
+          bodies.push({ ok, chunk: i, total, part: json.slice(i * this.options.maxResponseChunkChars, (i + 1) * this.options.maxResponseChunkChars), error });
+        }
       }
-      try {
-        const rec = this.links.get(reversePath[0]);
-        if (!rec) throw new NoRouteError('reply path broken');
-        const p = replyPacket(reversePath);
-        const signed = forwardPacket(this.identity, p, { route: reversePath, ttl: reversePath.length + 3, recordHop: false });
-        this._sendDirect(signed, rec.link);
-      } catch (err) {
-        // Fall back to topology routing
+
+      for (const body of bodies) {
+        if (reversePath.length === 0) {
+          // requester is a direct neighbour
+          const p = replyPacket([], body);
+          this._deliverLocal(p, this.nodeId);
+          continue;
+        }
         try {
-          await this.sendPacketTo(from, (path) => replyPacket(path));
-        } catch (err2) {
-          this._log.debug(`could not send response to ${from.slice(0, 8)}: ${err2.message}`);
+          const rec = this.links.get(reversePath[0]);
+          if (!rec) throw new NoRouteError('reply path broken');
+          const p = replyPacket(reversePath, body);
+          const signed = forwardPacket(this.identity, p, { route: reversePath, ttl: reversePath.length + 3, recordHop: false });
+          this._sendDirect(signed, rec.link);
+        } catch (err) {
+          // Fall back to topology routing
+          try {
+            await this.sendPacketTo(from, (path) => replyPacket(path, body));
+          } catch (err2) {
+            this._log.debug(`could not send response to ${from.slice(0, 8)}: ${err2.message}`);
+            return;
+          }
         }
       }
     };
@@ -1120,6 +1188,39 @@ export class MeshNode extends Emitter {
     if (!re) return;
     const pending = this.pending.get(re);
     if (!pending) return;
+
+    if (Number.isInteger(body.total) && body.total > 1) {
+      // Chunked response: collect parts, resolve when complete.
+      if (body.total > 128) {
+        // A peer should never send more than ~128 chunks (16 MiB) for one response.
+        clearTimeout(pending.timer);
+        this.pending.delete(re);
+        pending.reject(new Error('chunked response too large'));
+        return;
+      }
+      if (!pending.chunks) pending.chunks = new Array(body.total).fill(undefined);
+      const idx = body.chunk;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= pending.chunks.length) return;
+      if (typeof body.part !== 'string' || body.part.length > 256 * 1024) return;
+      pending.chunks[idx] = body.part;
+      pending.chunksReceived = (pending.chunksReceived || 0) + 1;
+      if (pending.chunksReceived < body.total) return;
+      // All parts arrived
+      const json = pending.chunks.join('');
+      clearTimeout(pending.timer);
+      this.pending.delete(re);
+      if (!body.ok) {
+        pending.reject(new Error(body.error || 'remote error'));
+        return;
+      }
+      try {
+        pending.resolve(JSON.parse(json));
+      } catch (err) {
+        pending.reject(new Error(`malformed chunked response: ${err.message}`));
+      }
+      return;
+    }
+
     clearTimeout(pending.timer);
     this.pending.delete(re);
     if (body.ok) pending.resolve(body.payload ?? null);

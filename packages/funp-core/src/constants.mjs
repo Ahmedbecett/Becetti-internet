@@ -83,6 +83,8 @@ export const DEFAULTS = Object.freeze({
   maxPendingRequests: 1024,
   maxLinkFrameBytes: MAX_FRAME_PAYLOAD,
   maxNeighborsAnnounced: 64,
+  /** Max characters of JSON payload per RES packet; larger responses are chunked. */
+  maxResponseChunkChars: 128 * 1024,
   routeDiscoveryTimeoutMs: 4000,
   routeReqTtl: 8,
   routeReqMaxTtl: 8,
