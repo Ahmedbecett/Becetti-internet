@@ -9,15 +9,19 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test packages/funp-core/test/*.test.mjs",
     "bench": "node tools/benchmark.mjs",
-    "node": "node packages/funp-core/bin/becetti-node.mjs",
-    "gateway": "node packages/funp-core/bin/becetti-gateway.mjs",
-    "sim": "node tools/sim.mjs"
+    "sim": "node tools/sim.mjs",
+    "node": "node packages/cli/bin/becetti.mjs node",
+    "gateway": "node packages/cli/bin/becetti.mjs gateway",
+    "daemon": "node packages/cli/bin/becetti.mjs daemon",
+    "web": "node apps/web/serve.mjs"
   },
   "workspaces": [
-    "packages/*",
-    "apps/*"
+    "packages/funp-core",
+    "packages/cli",
+    "apps/web",
+    "apps/desktop"
   ],
   "dependencies": {
     "ws": "^8.18.0"

@@ -115,13 +115,13 @@ These are real gaps, stated deliberately:
 - `packages/funp-core/test/engine.test.mjs` — encrypted link, multi-hop,
   self-healing, reconnect, pinning, garbage injection, forged packets,
   malicious relay mutation, duplicate replay, TTL exhaustion, broadcast
-  dedup, on-demand discovery.
+  dedup, on-demand discovery, large-response chunking, flood gating.
 - `packages/funp-core/test/httpfetch.test.mjs` — SSRF suite (addresses,
   DNS, redirect, headers, truncation, policy).
 - `packages/funp-core/test/gateway.test.mjs` — end-to-end gateway over mesh,
   allowlist, SSRF, rate limit, portal HTTP/proxy.
 
-Run: `npm test` (root) — 44 tests.
+Run: `npm test` (root) — 46 tests, all passing.
 
 ## 6. Recommendations before any real deployment
 
