@@ -39,7 +39,7 @@ if (WITH_GATEWAY && !REAL) {
 
 const nodes = [];
 const uis = [];
-const opts = { pingIntervalMs: 1000, announceIntervalMs: 2000, topoMaxAgeMs: 9000, requestTimeoutMs: 8000 };
+const opts = { pingIntervalMs: 1000, announceIntervalMs: 2000, announceFloodIntervalMs: 6000, topoMaxAgeMs: 9000, requestTimeoutMs: 8000 };
 
 try {
   for (let i = 0; i < N; i++) {
