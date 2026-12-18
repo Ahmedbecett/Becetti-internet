@@ -1,0 +1,23 @@
+{
+  "name": "@becetti/funp-core",
+  "version": "0.1.0",
+  "description": "Becetti Internet — FUNP (Freeweb Universal Network Protocol) core engine",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./browser": "./src/browser.mjs",
+    "./*": "./src/*"
+  },
+  "bin": {
+    "becetti-node": "bin/becetti-node.mjs",
+    "becetti-gateway": "bin/becetti-gateway.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "becetti-internet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Becetti Internet — FREEWEB Universal Internet Engine (FUNP prototype)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "bench": "node tools/benchmark.mjs",
+    "node": "node packages/funp-core/bin/becetti-node.mjs",
+    "gateway": "node packages/funp-core/bin/becetti-gateway.mjs",
+    "sim": "node tools/sim.mjs"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

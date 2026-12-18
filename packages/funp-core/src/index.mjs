@@ -1,0 +1,42 @@
+/**
+ * @becetti/funp-core — public entry point.
+ */
+export { MeshNode, NoRouteError, RequestTimeoutError, localAddresses } from './engine.mjs';
+export { Gateway, DEFAULT_GATEWAY_POLICY, createGateway } from './gateway.mjs';
+export { Identity, canonicalJSON, verifyByNodeId } from './identity.mjs';
+export { SecureLink, LinkError, makeBinding, verifyBinding, bindingMessage } from './link.mjs';
+export { HandshakeState, CipherState, SymmetricState, NoiseError, NOISE_PROTOCOL_NAME } from './noise.mjs';
+export {
+  createPacket,
+  forwardPacket,
+  validatePacket,
+  verifyOrigin,
+  verifySenderSignature,
+  originDigest,
+  hopDigest,
+  packetSize,
+  PacketError,
+  MAX_PACKET_BYTES,
+} from './packet.mjs';
+export { Topology } from './topology.mjs';
+export { WsNetwork, BrowserNetwork, normalizeWsUrl } from './network.mjs';
+export { encodeFrame, FrameDecoder, FrameError, encodeLP, LPDecoder } from './frame.mjs';
+export { fetchUrl, resolvePublic, HttpFetchError } from './httpfetch.mjs';
+export { handlePortalRequest, startProxyServer } from './http-server.mjs';
+export * from './constants.mjs';
+export {
+  b64u,
+  hex,
+  hkdf,
+  sha256,
+  hmacSha256,
+  genX25519,
+  genEd25519,
+  dh,
+  x25519Public,
+  sign,
+  verify,
+  randomBytes,
+  randomId,
+} from './crypto.mjs';
+export { sleep, nowMs, EWMA, LRUMap, Emitter, createLogger, isPrivateHost, formatBytes, fnv1a } from './util.mjs';
