@@ -190,10 +190,23 @@ A DATA frame payload is a JSON object:
 
 ### 6.1 `announce` (broadcast, flooded, signed) — link-state
 
-Every node periodically (default 10 s) and **immediately on any link up/down**
-originates an announce with `ttl = 8`, `dst = '*'`, `route = []`, and floods it
-to all neighbours except the one it came from. The origin signature (osig)
-covers the body, so an announce cannot be forged.
+Two tiers keep the topology fresh without flooding constantly:
+
+1. **Neighbour keep-alive** (every `announceIntervalMs`, default 10 s):
+   `ttl = 1`, `dst = '*'`, sent to every direct neighbour, never relayed.
+   Cheap liveness refresh for adjacent entries.
+2. **Full flood** (every `announceFloodIntervalMs`, default 30 s — must stay
+   below `topoMaxAgeMs`, 45 s) **and immediately on any link up/down**:
+   `ttl = 8` (`announceTtl`), `dst = '*'`, flooded to all neighbours except
+   the one it came from. This refreshes entries several hops away and gives
+   fast convergence on topology changes.
+
+An announce body carries a random `flood` id. A node relays a flood from the
+same `(origin, floodId)` **at most once per flood window**
+(`max(2 s, 2 × announceIntervalMs)`) — the *flood gate* — which prevents
+broadcast storms in dense meshes while still allowing a fresh flood (new
+`floodId`) to pass later. The origin signature (osig) covers the body, so an
+announce cannot be forged.
 
 ```jsonc
 body: {
