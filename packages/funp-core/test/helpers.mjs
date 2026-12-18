@@ -40,7 +40,7 @@ export async function makeNode({ seed, name, options = {}, network = null, gatew
     identity,
     name,
     network,
-    options: { pingIntervalMs: 400, announceIntervalMs: 600, topoMaxAgeMs: 4000, routeDiscoveryTimeoutMs: 2500, requestTimeoutMs: 5000, reconnectBaseMs: 120, reconnectMaxMs: 400, ...options },
+    options: { pingIntervalMs: 400, announceIntervalMs: 600, announceFloodIntervalMs: 1800, topoMaxAgeMs: 4000, routeDiscoveryTimeoutMs: 2500, requestTimeoutMs: 5000, reconnectBaseMs: 120, reconnectMaxMs: 400, ...options },
     logger: quietLogger(),
     gateway,
   });
@@ -54,7 +54,7 @@ export async function makeGateway({ seed, name = 'gw', policy = {}, options = {}
     identity,
     name,
     policy,
-    options: { pingIntervalMs: 400, announceIntervalMs: 600, topoMaxAgeMs: 4000, routeDiscoveryTimeoutMs: 2500, requestTimeoutMs: 5000, reconnectBaseMs: 120, reconnectMaxMs: 400, ...options },
+    options: { pingIntervalMs: 400, announceIntervalMs: 600, announceFloodIntervalMs: 1800, topoMaxAgeMs: 4000, routeDiscoveryTimeoutMs: 2500, requestTimeoutMs: 5000, reconnectBaseMs: 120, reconnectMaxMs: 400, ...options },
     logger: quietLogger(),
   });
   await gw.start({ host: '127.0.0.1', port: 0 });

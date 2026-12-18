@@ -55,7 +55,7 @@ const mock = http.createServer((req, res) => {
 });
 await new Promise((resolve) => mock.listen(8080, '127.0.0.1', resolve));
 
-const opts = { pingIntervalMs: 1000, announceIntervalMs: 2000, topoMaxAgeMs: 10000, requestTimeoutMs: 8000, routeDiscoveryTimeoutMs: 3000 };
+const opts = { pingIntervalMs: 1000, announceIntervalMs: 2000, announceFloodIntervalMs: 6000, topoMaxAgeMs: 10000, requestTimeoutMs: 8000, routeDiscoveryTimeoutMs: 3000 };
 
 // 2) gateway  (multi-hop chain: user -> transit -> gateway)
 const gwIdentity = Identity.fromSeed(Buffer.alloc(32, 1), 'demo-gateway');

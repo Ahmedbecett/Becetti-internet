@@ -343,9 +343,11 @@ test('large responses are chunked and reassembled across the mesh', async () => 
 
 test('flood gate: periodic announces are neighbour-local, topology still refreshes', async () => {
   // a - b - c ; only link-up floods. c must keep its topology view fresh via TTL-1 announces.
-  const a = await makeNode({ seed: 151, name: 'a', options: { announceIntervalMs: 300 } });
-  const b = await makeNode({ seed: 152, name: 'b', options: { announceIntervalMs: 300 } });
-  const c = await makeNode({ seed: 153, name: 'c', options: { announceIntervalMs: 300 } });
+  // announceFloodIntervalMs is pushed far away so only TTL-1 keep-alives run.
+  const slowFlood = { announceIntervalMs: 300, announceFloodIntervalMs: 600000 };
+  const a = await makeNode({ seed: 151, name: 'a', options: slowFlood });
+  const b = await makeNode({ seed: 152, name: 'b', options: slowFlood });
+  const c = await makeNode({ seed: 153, name: 'c', options: slowFlood });
   try {
     connect(a, b);
     connect(b, c);

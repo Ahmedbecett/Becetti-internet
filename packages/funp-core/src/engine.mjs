@@ -83,6 +83,7 @@ export class MeshNode extends Emitter {
     /** agentId -> timestamp of last flood we relayed for it (flood gate) */
     this._floodGate = new Map();
     this._announceSeq = 0;
+    this._announceTickCount = 0;
     this._timers = [];
     this._started = false;
     this._stopped = false;
@@ -416,9 +417,18 @@ export class MeshNode extends Emitter {
 
   _announceTick() {
     if (!this.links.size) return;
-    // Periodic refresh is neighbour-local (TTL 1, no flooding): far cheaper
-    // than re-flooding the whole network; link up/down still flood instantly
-    // for fast convergence.
+    this._announceTickCount++;
+    // Two tiers so topology stays fresh everywhere without flooding constantly:
+    //  1. every tick: neighbour-local announce (TTL 1, no relaying) — cheap
+    //     keep-alive for directly adjacent entries;
+    //  2. every `announceFloodIntervalMs` (default 3 ticks): full flooded
+    //     announce so entries that are several hops away are refreshed before
+    //     they age out (link up/down still originates an immediate flood).
+    const floodEvery = Math.max(1, Math.round(this.options.announceFloodIntervalMs / this.options.announceIntervalMs));
+    if (this._announceTickCount % floodEvery === 0) {
+      this._originateAnnounce();
+      return;
+    }
     const body = this._announceBody();
     const packet = createPacket(this.identity, {
       type: PacketType.ANNOUNCE,

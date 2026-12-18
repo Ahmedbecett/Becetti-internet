@@ -94,7 +94,7 @@ function benchNoise() {
 // ---------------------------------------------------------------------------
 async function makeNode(seed, name, opts = {}) {
   const identity = Identity.fromSeed(Buffer.alloc(32, seed), name);
-  const node = new MeshNode({ identity, name, logger: log, options: { pingIntervalMs: 500, announceIntervalMs: 800, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000, requestTimeoutMs: 6000, reconnectBaseMs: 200, ...opts } });
+  const node = new MeshNode({ identity, name, logger: log, options: { pingIntervalMs: 500, announceIntervalMs: 800, announceFloodIntervalMs: 1600, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000, requestTimeoutMs: 6000, reconnectBaseMs: 200, ...opts } });
   await node.start({ host: '127.0.0.1', port: 0 });
   return node;
 }
@@ -158,7 +158,7 @@ async function benchGateway() {
     logger: log,
     policy: { allowedHosts: ['site.example'], rateLimitPerMinute: 100000, maxResponseBytes: 4 * 1024 * 1024 },
     fetchOpts: { lookup: async () => [{ address: '127.0.0.1', family: 4 }], allowPrivate: (a) => a === '127.0.0.1', allowedPorts: [String(upstreamPort)] },
-    options: { pingIntervalMs: 500, announceIntervalMs: 800, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000 },
+    options: { pingIntervalMs: 500, announceIntervalMs: 800, announceFloodIntervalMs: 1600, topoMaxAgeMs: 5000, routeDiscoveryTimeoutMs: 2000 },
   });
   await gw.start({ host: '127.0.0.1', port: 0 });
   const a = await makeNode(91, 'a');

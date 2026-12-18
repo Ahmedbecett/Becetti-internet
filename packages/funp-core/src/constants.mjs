@@ -73,6 +73,8 @@ export const DEFAULTS = Object.freeze({
   pingIntervalMs: 3000,
   linkIdleTimeoutMs: 15000,
   announceIntervalMs: 10000,
+  /** Full flooded announce period. Must stay below topoMaxAgeMs. Default 3 ticks (30 s). */
+  announceFloodIntervalMs: 30000,
   topoMaxAgeMs: 45000,
   maxTopologyEntries: 512,
   seenCacheSize: 8192,
