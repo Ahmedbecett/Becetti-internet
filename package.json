@@ -15,7 +15,8 @@
     "node": "node packages/cli/bin/becetti.mjs node",
     "gateway": "node packages/cli/bin/becetti.mjs gateway",
     "daemon": "node packages/cli/bin/becetti.mjs daemon",
-    "web": "node apps/web/serve.mjs"
+    "web": "node apps/web/serve.mjs",
+    "demo": "node tools/demo.mjs"
   },
   "workspaces": [
     "packages/funp-core",
