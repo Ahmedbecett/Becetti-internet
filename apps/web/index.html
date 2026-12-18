@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Becetti Internet — FREEWEB Engine</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563eb'/><path d='M8 20l5-8 4 5 3-4 4 7' stroke='white' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="28" height="28"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M8 20l5-8 4 5 3-4 4 7" stroke="white" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">Becetti Internet</div>
+        <div class="brand-sub">FREEWEB Universal Internet Engine</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="conn-pill" class="pill pill-warn">جاري الاتصال…</span>
+      <span id="gateway-pill" class="pill pill-muted">لا بوابة</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="mesh" role="tab">الشبكة</button>
+    <button class="tab" data-tab="browser" role="tab">المتصفح</button>
+    <button class="tab" data-tab="peers" role="tab">العقد</button>
+    <button class="tab" data-tab="about" role="tab">حول</button>
+  </nav>
+
+  <main>
+    <!-- ===== Mesh ===== -->
+    <section id="tab-mesh" class="tab-panel active">
+      <div class="cards">
+        <div class="card stat"><div class="stat-value" id="st-links">0</div><div class="stat-label">روابط مباشرة</div></div>
+        <div class="card stat"><div class="stat-value" id="st-nodes">0</div><div class="stat-label">عقد في الشبكة</div></div>
+        <div class="card stat"><div class="stat-value" id="st-gateways">0</div><div class="stat-label">بوابات معروفة</div></div>
+        <div class="card stat"><div class="stat-value" id="st-rtt">—</div><div class="stat-label">زمن الاستجابة (RTT)</div></div>
+        <div class="card stat"><div class="stat-value" id="st-sent">0</div><div class="stat-label">حزم مُرسلة</div></div>
+        <div class="card stat"><div class="stat-value" id="st-recv">0</div><div class="stat-label">حزم مستقبلة</div></div>
+        <div class="card stat"><div class="stat-value" id="st-fwd">0</div><div class="stat-label">حزم مُمرّرة</div></div>
+        <div class="card stat"><div class="stat-value" id="st-bytes">0</div><div class="stat-label">بيانات مُرسلة</div></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>الروابط المباشرة</h3>
+          <div id="links-list" class="list muted">لا توجد روابط بعد.</div>
+        </div>
+        <div class="card">
+          <h3>البوابات المتاحة</h3>
+          <div id="gateways-list" class="list muted">لم يتم اكتشاف أي بوابة.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>طوبولوجيا الشبكة</h3>
+        <div id="topology-view" class="topology muted">لا توجد بيانات.</div>
+      </div>
+
+      <div class="card">
+        <h3>معلومات العقدة</h3>
+        <dl class="kv" id="node-info"></dl>
+      </div>
+    </section>
+
+    <!-- ===== Browser ===== -->
+    <section id="tab-browser" class="tab-panel">
+      <div class="card">
+        <div class="browser-bar">
+          <input id="url-input" type="text" dir="ltr" placeholder="https://example.com" value="https://example.com" />
+          <button id="go-btn" class="btn btn-primary">اذهب</button>
+        </div>
+        <div class="muted small" id="browser-note">
+          يتم جلب الصفحة عبر بوابة داخل شبكة FUNP. البوابة تطبّق سياستها: قائمة المضيفين المسموحين، حدود الحجم، الحماية من الوصول للعناوين الداخلية.
+        </div>
+        <div id="browser-status" class="browser-status"></div>
+        <iframe id="browser-frame" class="browser-frame" sandbox="allow-same-origin allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>
+        <pre id="browser-text" class="browser-text" dir="ltr" hidden></pre>
+      </div>
+      <div class="card">
+        <h3>توفير البيانات</h3>
+        <div class="muted small">ملخص آخر عملية جلب: الحجم الأصلي مقابل الحجم المنقول، والتقنيات المطبّقة.</div>
+        <dl class="kv" id="savings-info"></dl>
+      </div>
+    </section>
+
+    <!-- ===== Peers ===== -->
+    <section id="tab-peers" class="tab-panel">
+      <div class="card">
+        <h3>إضافة عقدة (Peer)</h3>
+        <div class="browser-bar">
+          <input id="peer-input" type="text" dir="ltr" placeholder="192.168.1.20:46656 أو wss://node.example.com" />
+          <button id="peer-add" class="btn btn-primary">إضافة</button>
+        </div>
+        <div class="muted small">العنوان هو host:port الذي يستمع عليه عقد FUNP آخر (WebSocket). يمكنك إضافة عقدة تعرفها أو عقدة عامة.</div>
+      </div>
+      <div class="card">
+        <h3>قائمة العقد</h3>
+        <div id="peers-list" class="list muted">لا توجد عقد مُضافة.</div>
+      </div>
+    </section>
+
+    <!-- ===== About ===== -->
+    <section id="tab-about" class="tab-panel">
+      <div class="card">
+        <h3>ما هو Becetti Internet؟</h3>
+        <p>محرك اتصال موزّع (FUNP: FREEWEB Universal Network Protocol) يتيح للأجهزة إنشاء شبكة مُشفّرة بينها، واكتشاف المسارات، ونقل البيانات عبر عدة قفزات، والوصول إلى الإنترنت عبر <b>بوابات مصرّح بها</b> يشغّلها متطوعون أو مؤسسات أو مشغّلون.</p>
+      </div>
+      <div class="card">
+        <h3>ما هو الحقيقي الآن (v0)</h3>
+        <ul class="ticks">
+          <li>✅ روابط مشفّرة بين العقد بمصافحة Noise XX (X25519 + ChaCha20-Poly1305 + SHA-256) ومصادقة متبادلة عبر Ed25519.</li>
+          <li>✅ توقيع الحزم من المصدر + توقيع كل قفزة (منع التعديل والانتحال).</li>
+          <li>✅ إعلانات طوبولوجيا موقّعة، اختيار مسار بـ Dijkstra، واكتشاف مسار عند الطلب (ROUTE_REQ).</li>
+          <li>✅ تمرير الحزم عبر عدة قفزات مع TTL ومنع التكرار وإعادة إرسال الأخطاء.</li>
+          <li>✅ إعادة اتصال تلقائية، قياس RTT، مراقبة الجودة، وإحصاءات.</li>
+          <li>✅ بوابة إنترنت مع سياسات (قائمة سماح، حد معدل، حد حجم) وحماية SSRF.</li>
+          <li>✅ هذا التطبيق (واجهة ويب) + CLI + تطبيق سطح مكتب (Electron) + تطبيق أندرويد (غلاف Kotlin).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>ما هو غير موجود (بأمانة)</h3>
+        <ul class="crosses">
+          <li>❌ الشبكة الموزعة <b>لا تخلق اتصالاً بالإنترنت من العدم</b>: بدون بوابة متصلة فعلياً بالإنترنت لن تُفتح المواقع. هذا قيد فيزيائي/تجاري وليس برمجياً.</li>
+          <li>❌ لا يوجد “تجاوز لرصيد المشغّل” ولا استعمال لإنترنت الآخرين دون إذن: البوابة يجب أن تكون مملوكة/مصرّحاً بها.</li>
+          <li>❌ لا يوجد حتى الآن محرك أصلي بلغة Kotlin على أندرويد؛ تطبيق أندرويد حاليًا غلاف يتصل بعقدة محلية.</li>
+          <li>❌ لا يوجد تدقيق أمني خارجي بعد؛ هذه نسخة بحث وتطوير.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="foot-node">—</span>
+    <span class="muted">FUNP v1 · Becetti Internet · R&amp;D prototype</span>
+  </footer>
+
+  <script src="./app.js" type="module"></script>
+</body>
+</html>
