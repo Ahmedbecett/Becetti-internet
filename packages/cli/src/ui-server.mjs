@@ -25,13 +25,13 @@ export function webRoot() {
   return path.resolve(here, '../../../apps/web');
 }
 
-export async function createUiServer({ node, host = '127.0.0.1', port = 46657 }) {
+export async function createUiServer({ node, host = '127.0.0.1', port = 46657, discovery = null, siteHost = null }) {
   // daemon API binds its own port; we instead mount the UI + API on one port:
   // easiest is to ask daemonApi for a temporary server and reuse its handler by
   // proxying. Simpler: run the daemon API on the same port and append static
   // handling — implemented by daemonApi's handler factory.
   const { createDaemonHandler } = await import('./daemon.mjs');
-  const apiHandler = createDaemonHandler({ node });
+  const apiHandler = createDaemonHandler({ node, discovery, siteHost });
   const root = webRoot();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `http://${host}:${port}`);

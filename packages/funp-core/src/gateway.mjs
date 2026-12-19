@@ -17,6 +17,8 @@ import { MeshNode } from './engine.mjs';
 import { fetchUrl, HttpFetchError } from './httpfetch.mjs';
 import { PROTOCOL_VERSION, PacketType } from './constants.mjs';
 import { sendHttpResponse } from './http-server.mjs';
+import { LRUMap } from './util.mjs';
+import { sha256 } from './crypto.mjs';
 
 export const DEFAULT_GATEWAY_POLICY = Object.freeze({
   /** If non-empty, only these hosts (and subdomains) may be fetched. */
@@ -35,6 +37,15 @@ export const DEFAULT_GATEWAY_POLICY = Object.freeze({
   allowedMethods: ['GET', 'HEAD', 'POST'],
   /** Whether to keep an anonymous aggregate counter of documents fetched. */
   logRequests: false,
+  /**
+   * Response cache: 0 disables it. Otherwise the gateway keeps up to `cacheMaxEntries`
+   * GET responses (max `cacheMaxEntryBytes` each) for `cacheTtlMs`. This is the
+   * main *data-saving* feature of a gateway: several mesh users asking for the
+   * same document share one upstream fetch.
+   */
+  cacheMaxEntries: 64,
+  cacheMaxEntryBytes: 256 * 1024,
+  cacheTtlMs: 60000,
 });
 
 export class Gateway {
@@ -58,6 +69,8 @@ export class Gateway {
     this.policyNote = policyNote;
     this._rate = new Map(); // nodeId -> {windowStart, count}
     this._concurrent = new Map(); // nodeId -> count
+    /** GET response cache: key -> {status, headers, body(Buffer), storedAt} */
+    this._cache = new LRUMap(Math.max(0, this.policy.cacheMaxEntries || 0));
     this.usage = {
       requests: 0,
       ok: 0,
@@ -65,6 +78,10 @@ export class Gateway {
       blocked: 0,
       bytesOut: 0,
       bytesIn: 0,
+      cacheHits: 0,
+      cacheMisses: 0,
+      cacheSavedBytes: 0,
+      upstreamRequests: 0,
       uniqueClients: 0,
       startedAt: Date.now(),
     };
@@ -99,6 +116,8 @@ export class Gateway {
         allowedMethods: this.policy.allowedMethods,
         maxResponseBytes: this.policy.maxResponseBytes,
         rateLimitPerMinute: this.policy.rateLimitPerMinute,
+        cacheEnabled: this._cache.maxSize > 0,
+        cacheTtlMs: this.policy.cacheTtlMs,
       },
       usage: this.usage,
     }));
@@ -107,6 +126,11 @@ export class Gateway {
 
   get nodeId() {
     return this.node.nodeId;
+  }
+
+  /** The TCP port this gateway's mesh node is listening on. */
+  get port() {
+    return this.node.listeningPort;
   }
 
   async start(listen = { host: '0.0.0.0', port: 0 }) {
@@ -180,18 +204,54 @@ export class Gateway {
         this.usage.blocked++;
         return fail('body_too_large: request body too large');
       }
+      // --- response cache (GET only, successful responses only) ---
+      const cacheable = method === 'GET' && this._cache.maxSize > 0 && String(p.url || '').startsWith('http');
+      const maxBytesWanted = Math.min(this.policy.maxResponseBytes, p.maxBytes || this.policy.maxResponseBytes);
+      const cacheKey = cacheable ? sha256(`${p.url}`).toString('hex') : null;
+      if (cacheable) {
+        const hit = this._cache.get(cacheKey);
+        if (hit && Date.now() - hit.storedAt < this.policy.cacheTtlMs) {
+          this.usage.cacheHits++;
+          this.usage.ok++;
+          this.usage.bytesOut += hit.body.length;
+          this.usage.cacheSavedBytes += hit.body.length;
+          void reply;
+          return {
+            status: hit.status,
+            headers: hit.headers,
+            body: hit.body.toString('base64'),
+            truncated: hit.body.length > maxBytesWanted,
+            finalUrl: hit.finalUrl,
+            redirects: 0,
+            via: this.node.nodeId,
+            cached: true,
+          };
+        }
+        this.usage.cacheMisses++;
+      }
+
+      this.usage.upstreamRequests++;
       const res = await fetchUrl(p.url, {
         method,
         headers: p.headers || {},
         body: p.body ? Buffer.from(p.body, 'base64') : null,
         timeoutMs: Math.min(this.policy.requestTimeoutMs, p.timeoutMs || this.policy.requestTimeoutMs),
-        maxBytes: Math.min(this.policy.maxResponseBytes, p.maxBytes || this.policy.maxResponseBytes),
+        maxBytes: maxBytesWanted,
         allowedHosts: this.policy.allowedHosts.length ? this.policy.allowedHosts : null,
         blockedHosts: this.policy.blockedHosts,
         ...this.fetchOpts,
       });
       this.usage.ok++;
       this.usage.bytesOut += res.body.length;
+      if (cacheable && !res.truncated && res.status === 200 && res.body.length <= (this.policy.cacheMaxEntryBytes || 0)) {
+        this._cache.set(cacheKey, {
+          status: res.status,
+          headers: res.headers,
+          body: res.body,
+          storedAt: Date.now(),
+          finalUrl: res.finalUrl,
+        });
+      }
       void reply;
       return {
         status: res.status,

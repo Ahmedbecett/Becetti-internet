@@ -51,7 +51,48 @@ async function refreshStatus() {
   }
 }
 
+function renderNames(st) {
+  const el = $('bns-names');
+  if (!el) return;
+  const names = st.names || [];
+  if (!names.length) {
+    el.innerHTML = '<span class="muted">لا توجد سجلات أسماء معروفة بعد.</span>';
+    return;
+  }
+  el.innerHTML = names
+    .map(
+      (n) =>
+        `<button class="chip" data-name="${esc(n.name)}" title="افتح ${esc(n.name)}">${esc(n.name)} <span class="muted">→ ${esc(n.site)}</span></button>`,
+    )
+    .join(' ');
+  el.querySelectorAll('.chip').forEach((b) =>
+    b.addEventListener('click', () => {
+      urlInput.value = b.dataset.name;
+      document.querySelector('.tab[data-tab="browser"]')?.click();
+      go();
+    }),
+  );
+}
+
+async function refreshSites() {
+  const el = $('sites-list');
+  if (!el) return;
+  try {
+    const r = await fetch(api('/api/status'), { cache: 'no-store' });
+    const st = await r.json();
+    const d = st.discovery || {};
+    const disc = $('discovery-info');
+    if (disc) {
+      disc.innerHTML = d.enabled
+        ? `<span class="ok">مفعّل</span> · منفذ UDP ${esc(d.port)} · أُرسل ${d.counters?.sent ?? 0} · استُقبل ${d.counters?.received ?? 0} · عقد مكتشفة ${d.counters?.peersFound ?? 0}`
+        : '<span class="muted">الاكتشاف التلقائي غير مفعّل على هذه العقدة.</span>';
+    }
+    renderNames(st);
+  } catch {}
+}
+
 function renderStatus(st) {
+  renderNames(st);
   $('st-links').textContent = st.links.length;
   $('st-nodes').textContent = st.topology.nodes.length;
   $('st-gateways').textContent = st.gateways.length;
@@ -138,20 +179,56 @@ function normalizeUrl(raw) {
   return u;
 }
 
+/** Is this a Becetti (in-mesh) name rather than an http(s) URL? */
+function isBecettiTarget(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (/^https?:\/\//i.test(s)) return false;
+  if (/^becetti:\/\//i.test(s)) return true;
+  const host = s.split('/')[0].toLowerCase();
+  const parts = host.split('.');
+  if (parts.length === 1) return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host);
+  return parts.length === 2 && ['becetti', 'freeweb', 'bns'].includes(parts[1]) && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(parts[0]);
+}
+
+/** Parse a Becetti target into {name, path}; bare labels get `.becetti`. */
+function parseBecettiTarget(raw) {
+  let s = String(raw || '').trim();
+  s = s.replace(/^becetti:\/\//i, '');
+  const slash = s.indexOf('/');
+  let name = (slash === -1 ? s : s.slice(0, slash)).toLowerCase();
+  let p = slash === -1 ? '/' : s.slice(slash);
+  if (!name.includes('.')) name += '.becetti';
+  return { name, path: p || '/' };
+}
+
 async function go() {
-  const url = normalizeUrl(urlInput.value);
-  if (!url) return;
-  urlInput.value = url;
+  const raw = String(urlInput.value || '').trim();
+  if (!raw) return;
+  const becetti = isBecettiTarget(raw);
+  let fetchPath;
+  let displayUrl;
+  if (becetti) {
+    const t = parseBecettiTarget(raw);
+    fetchPath = '/api/web?name=' + encodeURIComponent(t.name) + '&path=' + encodeURIComponent(t.path);
+    displayUrl = `${t.name}${t.path}`;
+  } else {
+    const url = normalizeUrl(raw);
+    urlInput.value = url;
+    fetchPath = '/api/fetch?url=' + encodeURIComponent(url);
+    displayUrl = url;
+  }
+  const url = displayUrl;
   const statusEl = $('browser-status');
   const frame = $('browser-frame');
   const text = $('browser-text');
-  statusEl.textContent = 'جاري الجلب عبر الشبكة…';
+  statusEl.textContent = becetti ? 'جاري الجلب من الشبكة الداخلية (Becetti Web)…' : 'جاري الجلب عبر الشبكة…';
   frame.style.display = 'none';
   text.hidden = true;
   text.textContent = '';
   const t0 = performance.now();
   try {
-    const r = await fetch(api('/api/fetch?url=' + encodeURIComponent(url)), { cache: 'no-store' });
+    const r = await fetch(api(fetchPath), { cache: 'no-store' });
     const ct = r.headers.get('content-type') || '';
     const via = r.headers.get('x-becetti-via') || '';
     const elapsed = Math.round(performance.now() - t0);
@@ -168,7 +245,8 @@ async function go() {
     const buf = await r.arrayBuffer();
     const bytes = buf.byteLength;
     lastFetchMeta = { ok: true, status: r.status, ct, bytes, via, elapsed, url };
-    statusEl.innerHTML = `<span class="ok">HTTP ${r.status}</span> · ${fmtBytes(bytes)} · ${elapsed} ms ${via ? '· عبر البوابة <span class="mono">' + esc(short(via)) + '…</span>' : ''} · ${esc(ct)}`;
+    const viaLabel = becetti ? 'الموقع مُستضاف على العقدة' : 'عبر البوابة';
+    statusEl.innerHTML = `<span class="ok">HTTP ${r.status}</span> · ${fmtBytes(bytes)} · ${elapsed} ms ${via ? '· ' + viaLabel + ' <span class="mono">' + esc(short(via)) + '…</span>' : ''} · ${esc(ct)}`;
     if (ct.includes('text/html')) {
       const html = new TextDecoder().decode(buf);
       frame.style.display = 'block';
@@ -284,6 +362,8 @@ function connectEvents() {
 
 refreshStatus();
 refreshPeers();
+refreshSites();
 setInterval(refreshStatus, 2500);
 setInterval(refreshPeers, 5000);
+setInterval(refreshSites, 5000);
 connectEvents();
