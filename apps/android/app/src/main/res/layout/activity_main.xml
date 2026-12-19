@@ -165,6 +165,66 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:text="إعادة البحث عن المحطات" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingTop="14dp"
+                android:paddingBottom="4dp"
+                android:text="دليل البوابات — «الإنترنت من أنحاء العالم»"
+                android:textColor="#E7EEFB"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="4dp"
+                android:text="ألصق هنا قائمة بوابات/محطات يملكها أصحابها (اسم | عنوان:منفذ | ملاحظة). التطبيق يجرّبها بالترتيب ويبدّل تلقائياً عند انقطاع الاتصال. لا يحتاج شريحة بيانات — فقط Wi-Fi المحطة."
+                android:textColor="#8EA3C4"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/directoryInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="top|start"
+                android:hint="مثال:&#10;home-gw | 192.168.1.10:46656 | بيت&#10;uni | uni.example.org:46656 | جامعة&#10;sat | line://sat.example.org:47002 | قمر"
+                android:inputType="textMultiLine|textNoSuggestions"
+                android:minLines="3"
+                android:maxLines="7"
+                android:textColor="#E7EEFB"
+                android:textColorHint="#51637F"
+                android:importantForAutofill="no" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/directorySaveButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="حفظ الدليل" />
+
+                <Button
+                    android:id="@+id/directoryFetchButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="جلب الدليل من المحطة" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/directoryStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="2dp"
+                android:text="لا يوجد دليل محفوظ بعد."
+                android:textColor="#8EA3C4"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- ================= NODE MODE PANEL ================= -->

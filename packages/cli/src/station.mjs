@@ -20,7 +20,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import dgram from 'node:dgram';
-import { MeshNode, Identity, MeshDnsResolver, startDnsForwarder, parseBecettiUrl, createLogger, satProfile } from '@becetti/funp-core';
+import { MeshNode, Identity, MeshDnsResolver, startDnsForwarder, parseBecettiUrl, createLogger, satProfile, parseDirectory, COMMUNITY_NETWORKS, DIRECTORY_PATH } from '@becetti/funp-core';
 
 const DEFAULT_PROXY_PORT = 46661;
 const DEFAULT_DNS_PORT = 46662;
@@ -85,7 +85,7 @@ function bridgeTunnel(tunnel, socket) {
  *   - absolute-form GET http://host/path -> fetch through the mesh (HTTP proxy)
  *   - GET /__station      -> JSON status
  */
-export async function startStationProxy({ node, host = '127.0.0.1', port = 0, allowFetch = true, tunnelTimeoutMs = 12000, logger = null } = {}) {
+export async function startStationProxy({ node, host = '127.0.0.1', port = 0, allowFetch = true, tunnelTimeoutMs = 12000, directory = null, logger = null } = {}) {
   const log = logger || createLogger('station-proxy', { level: 'warn' });
   const stats = { connect: 0, connectOk: 0, connectFail: 0, httpFetch: 0, bytesUp: 0, bytesDown: 0, active: 0, dns: 0 };
   const activeTunnels = new Set();
@@ -107,6 +107,26 @@ export async function startStationProxy({ node, host = '127.0.0.1', port = 0, al
           'x-becetti-via': r.via || '',
         });
         res.end(r.body);
+        return;
+      }
+      if (req.url === DIRECTORY_PATH || req.url === '/directory') {
+        // Portable gateway list for clients: the operator's own entries plus
+        // the community-network catalogue (links only, no invented hosts).
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify(
+            {
+              directory: 1,
+              station: node.name,
+              nodeId: node.nodeId,
+              entries: directory && directory.entries ? directory.entries : [],
+              communityNetworks: COMMUNITY_NETWORKS,
+              note: 'Share this JSON (or the line format) with anyone; each entry is an authorised gateway its operator published.',
+            },
+            null,
+            2,
+          ),
+        );
         return;
       }
       if (req.url === '/__station' || req.url === '/') {
@@ -500,7 +520,17 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
 
   const proxyHost = args['proxy-host'] || '127.0.0.1';
   const proxyPortWant = args['proxy-port'] !== undefined ? Number(args['proxy-port']) : args['fast'] ? 0 : DEFAULT_PROXY_PORT;
-  const proxy = await startStationProxy({ node, host: proxyHost, port: proxyPortWant, tunnelTimeoutMs, logger });
+  // Optional gateway directory (JSON or line format) served on /__directory.
+  let directory = { entries: [], errors: [] };
+  if (args.directory) {
+    const fs = await import('node:fs');
+    try {
+      directory = parseDirectory(fs.readFileSync(String(args.directory), 'utf8'));
+    } catch (err) {
+      logger.warn(`directory file ${args.directory}: ${err.message}`);
+    }
+  }
+  const proxy = await startStationProxy({ node, host: proxyHost, port: proxyPortWant, tunnelTimeoutMs, directory, logger });
   const socksPortWant = args['socks-port'] !== undefined ? Number(args['socks-port']) : args['fast'] ? 0 : 46668;
   const socks = await startSocks5({ node, host: proxyHost, port: socksPortWant, tunnelTimeoutMs, logger });
   const resolver = new MeshDnsResolver({ node, timeoutMs: 4000 });
@@ -528,6 +558,7 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
   console.log(`transparent tls: ${transparent.host}:${transparent.tlsPort}  (nftables redirect for tcp/443: SNI → mesh tunnel)`);
   console.log(`transparent http: ${transparent.host}:${transparent.httpPort} (nftables redirect for tcp/80: Host → mesh tunnel)`);
   console.log(`status         : http://${proxy.host}:${proxy.port}/__station`);
+  if (directory.entries.length) console.log(`directory      : http://${proxy.host}:${proxy.port}${DIRECTORY_PATH}  (${directory.entries.length} gateways)`);
   if (satName) console.log(`satellite      : profile ${satName} — tunnel timeout ${tunnelTimeoutMs} ms, ${options.requestTimeoutMs} ms request timeout`);
 
   return {

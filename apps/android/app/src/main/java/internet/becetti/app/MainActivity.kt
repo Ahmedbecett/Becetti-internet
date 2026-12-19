@@ -35,6 +35,9 @@ class MainActivity : Activity() {
     private lateinit var vpnStats: TextView
     private lateinit var stationList: TextView
     private lateinit var stationInput: EditText
+    private lateinit var directoryInput: EditText
+    private lateinit var directoryStatus: TextView
+    private var directory: DirectoryStore? = null
     private lateinit var userPanel: LinearLayout
     private lateinit var nodePanel: LinearLayout
 
@@ -68,6 +71,11 @@ class MainActivity : Activity() {
         vpnStats = findViewById(R.id.vpnStats)
         stationList = findViewById(R.id.stationList)
         stationInput = findViewById(R.id.stationInput)
+        directoryInput = findViewById(R.id.directoryInput)
+        directoryStatus = findViewById(R.id.directoryStatus)
+        directory = DirectoryStore(this)
+        directoryInput.setText(directory?.raw() ?: "")
+        updateDirectoryStatus()
         userPanel = findViewById(R.id.userPanel)
         nodePanel = findViewById(R.id.nodePanel)
         nodeStatus = findViewById(R.id.nodeStatus)
@@ -115,6 +123,16 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.scanButton).setOnClickListener { startScanning() }
 
+        // ---- gateway directory ("internet from around the world") ----
+        findViewById<Button>(R.id.directorySaveButton).setOnClickListener {
+            val text = directoryInput.text.toString()
+            directory?.setRaw(text)
+            val parsed = GatewayDirectory.parse(text)
+            updateDirectoryStatus()
+            Toast.makeText(this, "تم حفظ الدليل (${parsed.entries.size} عنوان)", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<Button>(R.id.directoryFetchButton).setOnClickListener { fetchDirectoryFromStation() }
+
         // ---- node mode ----
         findViewById<Button>(R.id.nodeStartButton).setOnClickListener { startNodeMode() }
         findViewById<Button>(R.id.nodeConnectButton).setOnClickListener {
@@ -161,6 +179,62 @@ class MainActivity : Activity() {
     // -----------------------------------------------------------------------
     // USER MODE: station discovery + VPN
     // -----------------------------------------------------------------------
+
+    private fun updateDirectoryStatus() {
+        val dir = directory ?: return
+        val parsed = GatewayDirectory.parse(dir.raw())
+        directoryStatus.text = if (parsed.entries.isEmpty()) {
+            "لا يوجد دليل محفوظ بعد."
+        } else {
+            "محفوظ: ${parsed.entries.size} عنوان" + (if (parsed.errors.isNotEmpty()) " — ${parsed.errors.size} سطر غير صالح" else "")
+        }
+    }
+
+    /**
+     * Pull the gateway list a station publishes at GET /__directory (its own
+     * entries plus the community-network catalogue) into the local directory.
+     */
+    private fun fetchDirectoryFromStation() {
+        val manual = stationInput.text.toString().trim()
+        val st = selectedStation ?: if (manual.isNotEmpty()) {
+            val hp = manual.split(":")
+            StationScanner.Station("manual", "manual", hp[0], hp.getOrNull(1)?.toIntOrNull() ?: 46656)
+        } else null
+        if (st == null) {
+            Toast.makeText(this, "اختر محطة أولاً (أو أدخل host:46656)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        directoryStatus.text = "جارٍ جلب الدليل من ${st.host}…"
+        Bg.run({
+            val url = java.net.URL("http://${st.host}:46661/__directory")
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 4000
+            val text = try {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            text
+        }) { text ->
+            val incoming = if (text.trimStart().startsWith("{") || text.trimStart().startsWith("[")) {
+                GatewayDirectory.parseJson(text)
+            } else GatewayDirectory.parse(text).entries
+            val dir = directory ?: return@run
+            val merged = dir.load().toMutableList()
+            var added = 0
+            for (e in incoming) {
+                if (merged.none { it.key == e.key }) {
+                    merged.add(e)
+                    added++
+                }
+            }
+            dir.save(merged)
+            directoryInput.setText(dir.raw())
+            updateDirectoryStatus()
+            Toast.makeText(this, "أُضيف $added عنوان من المحطة", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private fun startScanning() {
         if (mode != "user") return
@@ -252,6 +326,7 @@ class MainActivity : Activity() {
         start.putExtra(BecettiVpnService.EXTRA_ROLE, BecettiVpnService.ROLE_USER)
         start.putExtra(BecettiVpnService.EXTRA_PROFILE, satProfile)
         start.putExtra(BecettiVpnService.EXTRA_TRANSPORT, transportKind)
+        start.putExtra(BecettiVpnService.EXTRA_DIRECTORY, directory?.raw() ?: "")
         if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(start) else startService(start)
         vpnStatus.text = "جارٍ تشغيل VPN والاتصال بالمحطة ${st.host}:${st.port}…"
         vpnStatus.setTextColor(0xFFFCD34D.toInt())

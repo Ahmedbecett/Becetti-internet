@@ -22,3 +22,16 @@ rm -rf "$OUT"; mkdir -p "$OUT"
   -jvm-target 1.8 -nowarn \
   -d "$OUT"
 "$JAVA" -cp "$OUT:$KOTLIN_STDLIB" NamingTestKt
+
+# Gateway directory + station auto-switch ("internet from around the world")
+OUT2="$PWD/build/test-classes-dir"
+rm -rf "$OUT2"; mkdir -p "$OUT2"
+"$KOTLINC" \
+  app/src/main/java/internet/becetti/app/FreewebJson.kt \
+  app/src/main/java/internet/becetti/app/FreewebLine.kt \
+  app/src/main/java/internet/becetti/app/GatewayDirectory.kt \
+  app/src/main/java/internet/becetti/app/StationSwitcher.kt \
+  test/DirectoryTest.kt \
+  -jvm-target 1.8 -nowarn \
+  -d "$OUT2"
+"$JAVA" -cp "$OUT2:$KOTLIN_STDLIB" DirectoryTestKt

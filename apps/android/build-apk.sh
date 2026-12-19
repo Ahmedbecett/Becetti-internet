@@ -280,6 +280,11 @@ cat > "$BUILD/rules.pro" <<'EOF'
 -keep class internet.becetti.app.FunpTransportKind { *; }
 -keep class internet.becetti.app.FreewebTransport* { *; }
 -keep class internet.becetti.app.StationScanner { *; }
+-keep class internet.becetti.app.GatewayDirectory { *; }
+-keep class internet.becetti.app.GatewayDirectory$* { *; }
+-keep class internet.becetti.app.StationSwitcher { *; }
+-keep class internet.becetti.app.StationSwitcher$* { *; }
+-keep class internet.becetti.app.DirectoryStore { *; }
 -keep class internet.becetti.app.IdentityStore { *; }
 -keep class internet.becetti.app.R { *; }
 -keep class internet.becetti.app.R$* { *; }

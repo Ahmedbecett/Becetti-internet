@@ -1,4 +1,4 @@
-# مصفوفة التحقق — كل ميزة في المستودع ومدى إثباتها (v0.5)
+# مصفوفة التحقق — كل ميزة في المستودع ومدى إثباتها (v0.6)
 
 > **القاعدة:** لا يُكتب «✅» إلا إذا كان هناك **اختبار آلي أو أمر يعمل** يمكنك تكراره بنفسك
 > الآن. كل ما هو ✅ هنا شُغِّل في بيئة البناء هذه (بلا إنترنت عام، بلا هاتف، بلا Raspberry Pi)
@@ -18,7 +18,11 @@
 | `node tools/pilot.mjs` | **ALL ✅** (5 بوابات، 60 طلباً، تبديل 43 ms، 3454 KiB/s) | هذه الجلسة |
 | `bash -n deploy/station/setup.sh` + `--dry-run` | ✅ | الجلسة السابقة |
 | `node --check` على كل أدوات CLI | ✅ | هذه الجلسة |
-| بناء APK بلا Gradle/SDK (`./build-apk.sh`) | ✅ `Becetti-Internet.apk` **232 485 بايت**، v0.5 (versionCode 5)، R8، موقّع v2 | هذه الجلسة |
+| `apps/android/test/run-tests.sh` (JVM) | **23/23 + 28/28 ✅** (Naming + Directory/StationSwitcher) | هذه الجلسة |
+| `node --test packages/funp-core/test/directory.test.mjs` | **4/4 ✅** (تحليل JSON/نص، تحقق، فحص وصول حقيقي WS+Line+منفذ مغلق) | هذه الجلسة |
+| `station --directory … ` ثم `curl /__directory` | ✅ JSON فيه العنصران + `communityNetworks` | هذه الجلسة |
+| `becetti dir add/show/probe/networks` | ✅ (probe: منفذ مغلق = ✗ و exit=2) | هذه الجلسة |
+| بناء APK بلا Gradle/SDK (`./build-apk.sh`) | ✅ `Becetti-Internet.apk` **248 160 بايت**، v0.6 (versionCode 6)، R8، موقّع v2 | هذه الجلسة |
 
 ## 1) نواة FUNP (`packages/funp-core`)
 
@@ -68,8 +72,11 @@
 | **اكتشاف المحطات** (multicast + مسح الشبكة) | `StationScanner.kt` | مبني في APK، كود مُراجَع — **لم يُجرَّب على Wi-Fi محطة حقيقية** | 🟡 |
 | **قارئ المتصفح المدمج** (Becetti Web + gateway.http من العقدة المدمجة) | `BrowserActivity.kt` | الكود يُبنى؛ مسار الجلب مُختبَر على JVM عبر `FreewebNode.webGet/fetchHttp` | 🟡 (بلا WebView على جهاز) |
 | **وضع العقدة** (الهاتف مرحّل) | `MainActivity.kt` + `FreewebNode` | نفس المحرك المُختبَر تبادلياً | 🟡 |
-| بناء APK بلا Gradle/SDK + توقيع | `build-apk.sh` | `✅ APK 232 485 B، v0.5، R8` | ✅ |
+| بناء APK بلا Gradle/SDK + توقيع | `build-apk.sh` | `✅ APK 248 160 B، v0.6، R8` | ✅ |
 | اختبارات JVM للأسماء | `test/NamingTest.kt` | `run-tests.sh` 23/23 | ✅ |
+| **دليل البوابات** (`name | host:port | note`, JSON `parseJson`, تنسيق) | `GatewayDirectory.kt` (+ `DirectoryStore.kt`) | `test/DirectoryTest.kt` — 28/28 على JVM (نفس الحالات كاختبار Node) + مبني في `classes.dex` | ✅ |
+| **التبديل التلقائي بين المحطات** عند `link_down` | `StationSwitcher.kt` + `BecettiVpnService.kt` | `test/DirectoryTest.kt`: يحاول بالترتيب حتى ينجح، ويدور عند انقطاع الرابط (dialer وهمي)؛ **مساره الحقيقي على هاتف 🟡** | ✅ منطق / 🟡 عتاد |
+| **جلب الدليل من المحطة** `GET /__directory` | `MainActivity.kt` (`directoryFetchButton`) | الخادم مُختبر بـ curl؛ زر الواجهة 🟡 (بلا جهاز) | 🟡 |
 
 ## 4) المحطة الميدانية (`deploy/station`)
 
@@ -83,7 +90,7 @@
 
 1. **لا إنترنت عام من بيئة البناء** — كل «HTTP» في الاختبارات خادم محلي، وكل TLS
    شهادة موقّعة ذاتياً. لم يُفتح example.com فعلياً من هنا.
-2. **لا هاتف حقيقي** — APK v0.5 لم يُثبَّت على جهاز؛ VPN وWebView وWi-Fi يحتاجانك.
+2. **لا هاتف حقيقي** — APK v0.6 لم يُثبَّت على جهاز؛ VPN وWebView وWi-Fi يحتاجانك.
    التوقيع بمفتاح تصحيح (debug) — للتوزيع الجدي أعد التوقيع بمفتاحك.
 3. **لا Raspberry Pi / نقطة وصول حقيقية** — `setup.sh` لم يُنفَّذ على جهاز حقيقي.
 4. **لا قمر صناعي / مودم أقمار** — GEO محاكى بتأخير 300 ms باتجاه واحد على مقبس محلي
@@ -101,7 +108,7 @@ npm install
 npm test                                   # يجب أن يطبع: pass 78 / fail 0
 cd apps/android && ./test/run-tests.sh     # passed=23 failed=0
 node ../../tools/pilot.mjs                 # checks passed: ALL
-./build-apk.sh                             # ← Becetti-Internet.apk (v0.5)
+./build-apk.sh                             # ← Becetti-Internet.apk (v0.6)
 cd ../.. && node tools/pilot.mjs --help >/dev/null
 bash deploy/station/setup.sh --dry-run     # يطبع الخطة بلا تعديل
 ```

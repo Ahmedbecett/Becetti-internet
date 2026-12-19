@@ -43,6 +43,8 @@ class BecettiVpnService : VpnService() {
         const val EXTRA_ROLE = "role"
         const val EXTRA_PROFILE = "profile"
         const val EXTRA_TRANSPORT = "transport"
+        /** Newline-separated directory text to auto-switch through (optional). */
+        const val EXTRA_DIRECTORY = "directory"
         const val ROLE_USER = "user"
         const val ROLE_NODE = "node"
         const val NOTIF_ID = 46656
@@ -65,12 +67,15 @@ class BecettiVpnService : VpnService() {
         @Volatile internal var currentNode: FreewebNode? = null
         @Volatile var transportKind = FunpTransportKind.WS
         @Volatile var profileName = FreewebNode.PROFILE_NORMAL
+        @Volatile var activeStation: String? = null
+        @Volatile var switchCount = 0
     }
 
     private var tun: ParcelFileDescriptor? = null
     private var node: FreewebNode? = null
     private var proxy: FreewebProxyServer? = null
     private var thread: Thread? = null
+    private var switcher: StationSwitcher? = null
     @Volatile private var stopped = false
 
     override fun onCreate() {
@@ -91,17 +96,18 @@ class BecettiVpnService : VpnService() {
                 val role = intent.getStringExtra(EXTRA_ROLE) ?: ROLE_USER
                 val profile = intent.getStringExtra(EXTRA_PROFILE) ?: FreewebNode.PROFILE_NORMAL
                 val transport = intent.getStringExtra(EXTRA_TRANSPORT) ?: FunpTransportKind.WS
+                val directoryText = intent.getStringExtra(EXTRA_DIRECTORY) ?: ""
                 transportKind = transport
                 profileName = profile
                 startForeground(NOTIF_ID, buildNotification("FREEWEB VPN", "جارٍ الاتصال بالمحطة $host:$port…"))
-                Thread({ startVpn(host, port, name, role, profile, transport) }, "freeweb-vpn-start").start()
+                Thread({ startVpn(host, port, name, role, profile, transport, directoryText) }, "freeweb-vpn-start").start()
                 return START_STICKY
             }
         }
         return START_STICKY
     }
 
-    private fun startVpn(host: String, port: Int, name: String, role: String, profile: String = FreewebNode.PROFILE_NORMAL, transport: String = FunpTransportKind.WS) {
+    private fun startVpn(host: String, port: Int, name: String, role: String, profile: String = FreewebNode.PROFILE_NORMAL, transport: String = FunpTransportKind.WS, directoryText: String = "") {
         try {
             stopped = false
             lastError = null
@@ -141,16 +147,69 @@ class BecettiVpnService : VpnService() {
             val fd = builder.establish() ?: throw IllegalStateException("VPN permission not granted or TUN unavailable")
             tun = fd
 
-            // 3) Link the mesh node to the station (WebSocket, or the line
-            //    protocol for a satellite hub / modem bridge).
-            n.dial(host, port, transport, onReady = { peerId ->
-                vpnNodeId = identity.nodeId
-                statusLine = "متصل بالمحطة ${peerId.take(8)}… (${role}${if (profile != FreewebNode.PROFILE_NORMAL) ", $profile" else ""})"
-                notifyStatus("FREEWEB VPN", "متصل بالمحطة ${peerId.take(8)} — ابحث عن البوابات")
-            }, onError = { err ->
-                lastError = err.message
-                statusLine = "فشل الاتصال بالمحطة: ${err.message}"
+            // 3) Link the mesh node to a station. If a directory was supplied,
+            //    try the entered station first, then every directory entry,
+            //    and auto-switch on `link_down` (the world directory).
+            val entries = ArrayList<GatewayDirectory.Entry>()
+            if (host.isNotEmpty()) {
+                entries.add(GatewayDirectory.Entry("primary", host, port, transport))
+            }
+            for (e in GatewayDirectory.parse(directoryText).entries) {
+                if (entries.none { it.key == e.key }) entries.add(e)
+            }
+            switcher = StationSwitcher({ entry, cb ->
+                val before = vpnNodeId
+                n.dial(entry.host, entry.port, entry.transport, onReady = { peerId ->
+                    vpnNodeId = identity.nodeId
+                    activeStation = "${entry.host}:${entry.port}"
+                    if (before != null) switchCount++
+                    statusLine = "متصل بالمحطة ${entry.name} ${entry.host}:${entry.port} (${peerId.take(8)}…)"
+                    notifyStatus("FREEWEB VPN", "متصل بالمحطة ${entry.name} — ابحث عن البوابات")
+                    cb(true)
+                }, onError = { err ->
+                    lastError = err.message
+                    statusLine = "فشل الاتصال بـ ${entry.host}:${entry.port}: ${err.message}"
+                    cb(false)
+                })
             })
+            switcher?.setEntries(entries)
+            n.onEvent = { kind, detail ->
+                if (kind == "link_down" && !stopped) {
+                    // Our station went away (or a different station died): try the next.
+                    val switched = switcher?.onLinkDown(object : StationSwitcher.Listener {
+                        override fun onAttempt(entry: GatewayDirectory.Entry, attempt: Int, total: Int) {
+                            statusLine = "انقطع الاتصال — أجرّب ${entry.name} (${entry.host}:${entry.port}) [$attempt/$total]"
+                            notifyStatus("FREEWEB VPN", statusLine)
+                        }
+
+                        override fun onConnected(entry: GatewayDirectory.Entry) {
+                            statusLine = "تم التبديل إلى ${entry.name} (${entry.host}:${entry.port})"
+                        }
+
+                        override fun onExhausted(tried: List<GatewayDirectory.Entry>) {
+                            statusLine = "لا توجد محطة بديلة متاحة (${tried.size} جُرّبت)"
+                        }
+                    }) ?: false
+                    if (!switched) statusLine = "انقطع الاتصال بالمحطة"
+                }
+            }
+            if (entries.isNotEmpty()) {
+                switcher?.connect(object : StationSwitcher.Listener {
+                    override fun onAttempt(entry: GatewayDirectory.Entry, attempt: Int, total: Int) {
+                        statusLine = "أجرّب المحطة ${entry.name} (${entry.host}:${entry.port}) [$attempt/$total]"
+                    }
+
+                    override fun onConnected(entry: GatewayDirectory.Entry) {
+                        statusLine = "متصل بالمحطة ${entry.name} (${entry.host}:${entry.port})"
+                    }
+
+                    override fun onExhausted(tried: List<GatewayDirectory.Entry>) {
+                        lastError = "no station answered (${tried.size} tried)"
+                        statusLine = "لم يستجب أي عنوان من القائمة (${tried.size} محاولة)"
+                        notifyStatus("FREEWEB VPN", statusLine)
+                    }
+                })
+            }
 
             // 4) Answer DNS over the TUN device.
             running = true
@@ -358,6 +417,11 @@ class BecettiVpnService : VpnService() {
 
     private fun stopEverything() {
         stopped = true
+        try {
+            switcher?.cancel()
+        } catch (e: Throwable) {
+        }
+        switcher = null
         running = false
         try {
             proxy?.stop()

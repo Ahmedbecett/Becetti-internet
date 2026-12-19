@@ -87,3 +87,14 @@ export {
   createSatHubNetwork,
   createHubNetwork,
 } from './satellite.mjs';
+export {
+  DIRECTORY_VERSION,
+  DEFAULT_GATEWAY_PORT,
+  DIRECTORY_PATH,
+  normalizeEntry,
+  parseDirectory,
+  formatDirectory,
+  loadDirectoryFile,
+  probeEntries,
+  COMMUNITY_NETWORKS,
+} from './directory.mjs';

@@ -67,6 +67,7 @@
 | **متصفح التطبيق بلا daemon خارجي** | ✅ في APK + 🟡 لم يُجرَّب على جهاز | `BrowserActivity` يجلب من **العقدة المدمجة**: `fetchHttp` (gateway.http مع تبديل بوابات) و`webGet` + سجل BNS داخل التطبيق (`names.list` + `bns.name`). مُختبَر تبادلياً مع نواة Node (اختبار #7a/#7b/#8 في `kotlin-interop.test.mjs`). |
 | **APK v0.5** | ✅ مبني | `apps/android/Becetti-Internet.apk` — 232 485 بايت، versionCode 5 / 0.5.0، R8، v2-signed (debug)، minSdk 24 / target 34. |
 | **مصفوفة تحقق شاملة** | ✅ `docs/verification.md` | جدول لكل ميزة في المستودع: ما أثبتها، بأي اختبار، وحالتها (✅ / 🟡). |
+| **دليل البوابات (عربي)** | ✅ `docs/directory.md` | صيغة الدليل، `becetti dir add/show/probe/import/networks`، `/__directory` على المحطة، والتبديل التلقائي في التطبيق. |
 | **تصميم الأقمار (اقتراح)** | 📄 `docs/satellite.md` | النموذج المصرّح به، الخيارات الثلاثة (VSAT GEO / LEO / DVB-S2 بث للأسفل)، العتاد الدنيا، المخاطر التنظيمية، وخطة تنفيذ الخيار C. |
 
 > ⚠️ حدود v0.5 المعلنة: لا قمر ولا مودم أقمار (GEO محاكى بتأخير 300 ms لكل اتجاه)، ولا
@@ -97,6 +98,7 @@
 | Docker (`deploy/`) | 🟡 ملفات جاهزة | لم تُبنَ هنا (لا Docker في البيئة) |
 | محطة FREEWEB (`deploy/station/`) | ✅ سكربت تثبيت جاهز + 🟡 لم يُشغَّل على Pi حقيقي | `setup.sh`: hostapd + dnsmasq + nftables redirect + systemd + `becetti station`؛ يدعم `--dry-run`. `--sat geo\|leo` لوصلة قمرية |
 | **أقمار صناعية (`satellite.mjs`, `sat-relay`)** | ✅ منفّذ ومختبَر بمحاكاة تأخير GEO (600 ms) + 🟡 بلا مودم/قمر حقيقي | `docs/satellite.md` |
+| **دليل البوابات («الإنترنت من أنحاء العالم»)** | ✅ `directory.mjs`, `becetti dir`, `/__directory`, APK v0.6 | قائمة عناوين **حقيقية** يملكها مشغّلون/شبكات مجتمعية؛ لا شريحة بيانات ولا رصيد. الصيغة والأوامر وحدود الصدق في `docs/directory.md` |
 | **مصفوفة التحقق** | ✅ `docs/verification.md` | حالة كل ميزة بالدليل |
 | قياسات (`tools/benchmark.mjs`) | ✅ **أرقام حقيقية** | انظر `docs/research/04-results.md` |
 | مواصفة البروتوكول | ✅ `docs/whitepaper/02-funp-spec.md` | قابلة للتنفيذ بلغات أخرى |

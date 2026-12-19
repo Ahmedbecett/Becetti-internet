@@ -33,6 +33,12 @@ import {
   satProfile,
   createHubNetwork,
   SAT_HUB_WS_PORT,
+  parseDirectory,
+  formatDirectory,
+  loadDirectoryFile,
+  normalizeEntry,
+  probeEntries,
+  COMMUNITY_NETWORKS,
 } from '@becetti/funp-core';
 import { daemonApi } from '../src/daemon.mjs';
 import { createUiServer } from '../src/ui-server.mjs';
@@ -97,6 +103,7 @@ Usage:
   becetti relay     [--port 46656] [--name NAME] [--peers ...]  (relay + rendezvous mediator for NAT'd peers)
   becetti sat-relay [--port 46656] [--ws-port 46663] [--name NAME] [--peers ...] [--sat geo|leo]
                     (satellite hub: line-protocol listener for satellite modems + WS listener for local stations)
+  becetti dir       [--file DIR.txt|DIR.json]  (add ENTRY host:port | probe DIR | show) — shared gateway directory
   becetti info      [--data-dir ~/.becetti]
 
 Every command creates/reuses an Ed25519+X25519 identity in --data-dir.
@@ -349,6 +356,103 @@ export async function runSatRelay(args = {}) {
   await new Promise(() => {});
 }
 
+
+const DEFAULT_DIR_FILE = path.join(DEFAULT_DATA_DIR, 'directory.json');
+
+/**
+ * `becetti dir` — the shared gateway directory ("internet from around the
+ * world"): a plain text/JSON list of authorised gateways that people pass
+ * around. Addresses come from operators; nothing is invented.
+ *
+ *   becetti dir show                     print the local directory
+ *   becetti dir add host:port [--name N] add an entry (ws, or line://host:port)
+ *   becetti dir probe                    dial every entry and report reachability
+ *   becetti dir import URL|FILE          merge a station's /__directory or a file
+ *   becetti dir networks                 community networks that publish open maps
+ */
+export async function runDir(args = {}) {
+  const file = args.file ? String(args.file) : DEFAULT_DIR_FILE;
+  const sub = args._[1] || 'show';
+  const load = () => loadDirectoryFile(file);
+  const save = (entries) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, entries }, null, 2) + '\n');
+  };
+  if (sub === 'show') {
+    const { entries, errors } = load();
+    if (!entries.length) {
+      console.log(`no entries in ${file} yet.`);
+      console.log('add one:  becetti dir add host:port --name NAME   (or line://host:port for a satellite hub)');
+      console.log(`or read a station's directory:  becetti dir import http://<station>:46661/__directory`);
+    } else {
+      console.log(formatDirectory(entries).trimEnd());
+    }
+    for (const e of errors) console.warn(`warning: ${e}`);
+    return;
+  }
+  if (sub === 'add') {
+    const raw = args._[2] || args.host;
+    if (!raw) throw new Error('usage: becetti dir add host:port [--name NAME] [--transport ws|line]');
+    const { entries } = load();
+    const r = normalizeEntry({ host: raw, name: args.name || '', transport: args.transport || undefined });
+    if (!r.ok) throw new Error(`invalid entry: ${raw} (${r.error})`);
+    const entry = r.entry;
+    const exists = entries.findIndex((e) => e.host === entry.host && e.port === entry.port && e.transport === entry.transport);
+    if (exists >= 0) entries[exists] = entry;
+    else entries.push(entry);
+    save(entries);
+    console.log(`added: ${entry.name} — ${entry.transport}://${entry.host}:${entry.port}   (${entries.length} entries in ${file})`);
+    return;
+  }
+  if (sub === 'import') {
+    const src = args._[2] || args.file;
+    if (!src) throw new Error('usage: becetti dir import http://<station>:46661/__directory | ./dir.txt');
+    let text;
+    if (/^https?:\/\//i.test(src)) {
+      const res = await fetch(src);
+      if (!res.ok) throw new Error(`GET ${src} -> HTTP ${res.status}`);
+      text = await res.text();
+    } else {
+      text = fs.readFileSync(src, 'utf8');
+    }
+    const parsed = parseDirectory(text);
+    const { entries } = load();
+    let added = 0;
+    for (const e of parsed.entries) {
+      if (!entries.some((x) => x.host === e.host && x.port === e.port && x.transport === e.transport)) {
+        entries.push(e);
+        added++;
+      }
+    }
+    save(entries);
+    console.log(`imported ${added} new entries from ${src} (${entries.length} total in ${file})`);
+    for (const e of parsed.errors) console.warn(`warning: ${e}`);
+    return;
+  }
+  if (sub === 'probe') {
+    const { entries } = load();
+    if (!entries.length) throw new Error(`no entries in ${file} — add some first`);
+    const res = await probeEntries(entries, { timeoutMs: args.timeout ? Number(args.timeout) : 2500 });
+    let reachable = 0;
+    for (const r of res) {
+      if (r.reachable) reachable++;
+      console.log(`${r.reachable ? '✔' : '✗'} ${r.name.padEnd(20)} ${r.transport}://${r.host}:${r.port}  ${r.reachable ? `${r.rttMs} ms` : r.error}`);
+    }
+    console.log(`\n${reachable}/${res.length} gateways reachable right now.`);
+    if (args.json) fs.writeFileSync(String(args.json), JSON.stringify(res, null, 2));
+    if (!reachable) process.exitCode = 2;
+    return;
+  }
+  if (sub === 'networks') {
+    console.log('Community networks that publish open/authorised access maps (not affiliated with FREEWEB):');
+    for (const n of COMMUNITY_NETWORKS) console.log(`  ${n.name.padEnd(14)} ${n.region.padEnd(24)} ${n.site}`);
+    console.log('\nTo use one: join their network/station, get a gateway address from their map or operator, then');
+    console.log('  becetti dir add <host:port> --name <name>');
+    return;
+  }
+  throw new Error(`unknown dir subcommand: ${sub} (use show|add|import|probe|networks)`);
+}
+
 /**
  * `becetti names publish|resolve|list` — BNS from the command line.
  * publish: create a signed name record and (if --peers given) flood it on the mesh.
@@ -498,7 +602,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
-  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, 'sat-relay': runSatRelay, names: runNames, info: runInfo }[cmd];
+  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, 'sat-relay': runSatRelay, dir: runDir, names: runNames, info: runInfo }[cmd];
   if (!run) {
     usage();
     process.exit(cmd ? 1 : 0);
