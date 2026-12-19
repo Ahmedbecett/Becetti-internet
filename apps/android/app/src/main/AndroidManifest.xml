@@ -1,14 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="internet.becetti.app"
-    android:versionCode="3"
-    android:versionName="0.3.0">
+    android:versionCode="4"
+    android:versionName="0.4.0">
 
     <!-- INTERNET: to talk to the local FUNP daemon (127.0.0.1) and to fetch pages through it -->
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- VPN: user mode tunnels all browsing through the FREEWEB mesh.
+         BIND_VPN_SERVICE is declared on the <service> below (the system binds
+         to it); the app itself only needs the foreground-service permissions. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:allowBackup="false"
@@ -39,12 +46,25 @@
             android:name=".PeersActivity"
             android:exported="false" />
 
+        <!-- FREEWEB VPN: user mode (browse through the mesh with no mobile data) -->
+        <service
+            android:name=".BecettiVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="dataSync">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
         <!--
-          NOTE (honest scope): the Android app is a *client* of a FUNP node.
-          In v0 the node runs on a computer (becetti daemon) reachable at
-          127.0.0.1:46657 over `adb forward tcp:46657 tcp:46657`, or on the LAN.
-          A native Kotlin FUNP engine (Noise + mesh) is on the roadmap; until
-          then this app does NOT pretend to be a standalone mesh node.
+          v0.4: the app embeds a native Kotlin FUNP engine (FreewebNode.kt):
+          Noise XX links, signed packets, topology, tunnels and DNS.
+          USER MODE: VpnService + in-app HTTP CONNECT proxy + DNS over the tun
+                     (browse through a FREEWEB station).
+          NODE MODE: the phone runs a FUNP node to relay traffic for the mesh.
+          Honest scope: raw non-HTTP TCP/UDP from arbitrary apps is not carried
+          by the VPN (no user-space TCP stack yet); browsers use the HTTP proxy.
         -->
     </application>
 </manifest>
