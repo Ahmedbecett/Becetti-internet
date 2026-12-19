@@ -179,17 +179,30 @@ internal class TopologyEntry(
 )
 
 internal class Topology(private val selfId: String, private val maxAgeMs: Long = 45000, private val maxEntries: Int = 512) {
+    // Guarded by `this`: announces arrive on link reader threads while routes,
+    // gateway scores and the UI poll iterate the same maps. Without the lock a
+    // concurrent applyAnnounce/prune can throw ConcurrentModificationException
+    // inside pathTo()/gatewayNodes() and crash the app.
     val nodes = LinkedHashMap<String, TopologyEntry>()
     val localLinks = LinkedHashMap<String, Double>() // nodeId -> rttMs
 
+    @Synchronized
+    fun nodeCount(): Int = nodes.size
+
+    @Synchronized
+    fun hasNode(nodeId: String): Boolean = nodes.containsKey(nodeId)
+
+    @Synchronized
     fun setLocalLink(nodeId: String, rttMs: Double) {
         localLinks[nodeId] = maxOf(0.0, rttMs)
     }
 
+    @Synchronized
     fun removeLocalLink(nodeId: String) {
         localLinks.remove(nodeId)
     }
 
+    @Synchronized
     fun applyAnnounce(ann: Map<String, Any?>, now: Long = System.currentTimeMillis()): Boolean {
         val origin = ann["origin"].asStr()
         if (origin.isEmpty() || origin == selfId) return false
@@ -217,6 +230,7 @@ internal class Topology(private val selfId: String, private val maxAgeMs: Long =
         return true
     }
 
+    @Synchronized
     fun prune(now: Long = System.currentTimeMillis()): Int {
         val cutoff = now - maxAgeMs
         val it = nodes.entries.iterator()
@@ -231,6 +245,7 @@ internal class Topology(private val selfId: String, private val maxAgeMs: Long =
     }
 
     /** Dijkstra over the mesh graph. Returns path (first hop first, ending at target) or empty. */
+    @Synchronized
     fun pathTo(target: String): List<String> {
         if (target == selfId) return emptyList()
         if (localLinks.containsKey(target)) return listOf(target)
@@ -286,6 +301,7 @@ internal class Topology(private val selfId: String, private val maxAgeMs: Long =
         return if (cur == selfId) path else emptyList()
     }
 
+    @Synchronized
     fun gatewayNodes(): List<GwNode> {
         val out = ArrayList<GwNode>()
         for (entry in nodes.values) {

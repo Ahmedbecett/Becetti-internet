@@ -381,7 +381,7 @@ class MainActivity : Activity() {
             nodeInfo.text = buildString {
                 appendLine("nodeId: ${n.identity.nodeId}")
                 appendLine("الروابط: ${n.links.size}")
-                appendLine("عقد في الشبكة: ${n.topology.nodes.size}")
+                appendLine("عقد في الشبكة: ${n.topology.nodeCount()}")
                 append("بوابات مكتشفة: ${n.gatewayDescriptions().size}")
             }
         }

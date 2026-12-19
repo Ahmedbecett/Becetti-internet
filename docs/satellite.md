@@ -91,7 +91,7 @@ const leo = satProfile('leo');  // ~40 ms RTT
 # على جهاز مركز الأقمار (متصل بمودم القمر من جهة، وشبكة المحطة من جهة أخرى):
 node packages/cli/bin/becetti.mjs sat-relay \
   --name sat-hub --port 46656 --ws-port 46663 \
-  --peers home-gateway.example:46656 --sat geo
+  --peers home-gateway.example:46656 --sat leo
 
 # على جهاز المحطة البعيدة (خلف مودم القمر):
 node packages/cli/bin/becetti.mjs station \
@@ -99,6 +99,9 @@ node packages/cli/bin/becetti.mjs station \
 ```
 
 - `sat-relay` يستمع على منفذي **Line** (46656) و**WebSocket** (46663) معاً، ويتصل بالبوابات عبر WebSocket.
+- ملف `sat-relay` الافتراضي هو **`leo`** (لأن المركز عادةً على LAN/backhaul بجوار المودم، والطرفان
+  يضبطان ملفهما: `station --sat geo` للطرف البعيد). مرّر `--sat geo` للمركز فقط إذا كانت
+  وصلته هو نفسه إلى البوابة قمرية GEO أيضاً.
 - كل الأوامر (`node` / `gateway` / `station` / `relay` / `sat-relay`) تقبل `--sat geo|leo`.
 - على المحطة، `--sat geo` يرفع مهلة فتح النفق من 12 ثانية إلى **40 ثانية** (TLS ذهاباً
   وإيابين + مصافحة Noise + إعادة توجيه عبر الـ mesh).

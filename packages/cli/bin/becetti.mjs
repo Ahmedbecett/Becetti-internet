@@ -322,7 +322,11 @@ export async function runSatRelay(args = {}) {
   const { host, port } = parseListen(args);
   const wsPort = args['ws-port'] !== undefined ? Number(args['ws-port']) : SAT_HUB_WS_PORT;
   const logger = createLogger('becetti-sat', { level: args.verbose ? 'debug' : 'info' });
-  const profile = args.sat && args.sat !== true ? String(args.sat) : 'geo';
+  // The hub sits BETWEEN satellite clients and gateways. Each direction has its
+  // own latency: default to the LEO profile (the hub itself is normally on a
+  // LAN/backhaul next to the modem). Pass `--sat geo` when the hub's own uplink
+  // to the gateway is a GEO satellite too.
+  const profile = args.sat && args.sat !== true ? String(args.sat) : 'leo';
   const options = satProfile(profile);
   const network = createHubNetwork({ wsPort, logger });
   const node = new MeshNode({ identity, name: args.name || 'sat-relay', network, options, logger });

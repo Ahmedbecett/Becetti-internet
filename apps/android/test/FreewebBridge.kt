@@ -57,7 +57,7 @@ fun main(args: Array<String>) {
         if (parts.isEmpty() || parts[0].isEmpty()) continue
         when (parts[0]) {
             "ping" -> out("PONG")
-            "stats" -> out("STATS " + node.dbg.entries.joinToString(",") { "${it.key}=${it.value}" } + " topo=" + node.topology.nodes.size)
+            "stats" -> out("STATS " + node.dbg.entries.joinToString(",") { "${it.key}=${it.value}" } + " topo=" + node.topology.nodeCount())
             "gateways" -> {
                 val gws = node.gatewayDescriptions()
                 out("GATEWAYS ${gws.size} " + gws.joinToString(",") { "${it.nodeId.take(8)}:${"%.2f".format(it.cost)}" })

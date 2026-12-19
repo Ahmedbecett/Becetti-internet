@@ -9,7 +9,11 @@
 
 | الأمر | النتيجة | التاريخ |
 |---|---|---|
-| `npm test` (كامل) | **78/78 ✅** (تكرار 3 مرات، مستقر) | هذه الجلسة |
+| `npm test` (كامل) | **78/78 ✅** (تكرار 5 مرات متتالية، مستقر؛ بعد إصلاح سباق nonce في Kotlin) | هذه الجلسة |
+| اختبار Kotlin↔Node وحده | **14/14 نجاح متتالي** بعد الإصلاح (كان يفشل 1 من ~5 قبل الإصلاح) | هذه الجلسة |
+| `tools/pilot.mjs` ×3 | **ALL ✅** كل مرة | هذه الجلسة |
+| `tools/benchmark.mjs` | ✅ (20 عقدة، 20/20 طلباً، p50 3.8 ms) | هذه الجلسة |
+| `tools/fieldtest.mjs` ضد منفذ مغلق | يفشل كما يجب ويعيد `exit=1` (5/5 ✗) | هذه الجلسة |
 | `apps/android/test/run-tests.sh` (JVM) | **23/23 ✅** | هذه الجلسة |
 | `node tools/pilot.mjs` | **ALL ✅** (5 بوابات، 60 طلباً، تبديل 43 ms، 3454 KiB/s) | هذه الجلسة |
 | `bash -n deploy/station/setup.sh` + `--dry-run` | ✅ | الجلسة السابقة |
@@ -57,6 +61,7 @@
 |---|---|---|---|
 | محرك FUNP مدمج (Noise/Packet/Topology/WS) | `Freeweb{Crypto,Json,Noise,Packet,Ws,Node}.kt` | `kotlin-interop.test.mjs`: عقدة Kotlin ↔ نواة Node عبر قفزتين (مصافحة، إعلان موقّع، اكتشاف بوابة، DNS، HTTP، نفق) | ✅ (JVM، حلقة) |
 | **`fetchHttp` داخل التطبيق** (gateway.http + تبديل) | `FreewebNode.kt` | `kotlin-interop.test.mjs` #7a (`fetchhttp` → 200 نص حقيقي) | ✅ (JVM، حلقة) |
+| **أمان خيوط وصلة Kotlin** (قفل `tx`/`rx` حول nonce، وقفل `Topology`) | `FreewebNode.kt`, `FreewebPacket.kt` | إصلاح سباق أثبتته إعادة التشغيل: كان الرابط يُقطع (`link_down`) في 1 من ~5 تشغيلات؛ 14/14 بعده | ✅ |
 | **سجل BNS داخل التطبيق + `web.get`** | `FreewebNode.kt` | `kotlin-interop.test.mjs` #7b (نشر سجل → يصل إلى Kotlin → `resolve` → `web` يرجّع HTML) | ✅ (JVM، حلقة) |
 | **نقل Line + بروفايل geo على الهاتف** | `FreewebLine.kt`, `FreewebNode.kt` | `kotlin-interop.test.mjs` #8 (Kotlin → `HubNetwork` عبر Line → بوابة → fetchHttp + DNS) | ✅ (JVM، حلقة) |
 | **VPN وضع المستخدم** (TUN + DNS + بروكسي CONNECT داخلي) | `BecettiVpnService.kt` | مبني في APK ومُدرج في `classes.dex` (R8) — **لم يُشغَّل على هاتف** | 🟡 |

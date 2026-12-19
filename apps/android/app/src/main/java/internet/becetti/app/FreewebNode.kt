@@ -27,6 +27,21 @@ internal class FreewebLink(
     private var tx: CipherState? = null
     private var rx: CipherState? = null
     private val decoder = FrameCodec.Decoder()
+
+    /**
+     * Serialises encrypt+send (and decrypt+decode) on this link.
+     *
+     * Noise uses a single monotonic nonce per direction: if two threads call
+     * `tx.encryptWithAd` concurrently they take the SAME nonce, the peer's
+     * AEAD check fails and the link is torn down ("aead authentication
+     * failed" / decrypt error). Announces, REQ/RES, PONGs and tunnel NOTIFYs
+     * are all sent from different threads, so encryption and the socket write
+     * must happen under one lock (reentrant, so a PONG sent from the reader
+     * thread never deadlocks). Receive has its own lock: a blocked writer on a
+     * full TCP send buffer must never stop us from reading (and acking).
+     */
+    private val txLock = Any()
+    private val rxLock = Any()
     var bytesIn = 0L
     var bytesOut = 0L
     var lastSeen = System.currentTimeMillis()
@@ -51,8 +66,11 @@ internal class FreewebLink(
         lastSeen = System.currentTimeMillis()
         return try {
             if (!ready) handleHandshake(buf) else {
-                val plain = rx!!.decryptWithAd(buf)
-                for (frame in decoder.push(plain)) {
+                val frames = synchronized(rxLock) {
+                    val plain = rx!!.decryptWithAd(buf)
+                    decoder.push(plain)
+                }
+                for (frame in frames) {
                     when (frame.type) {
                         FrameCodec.TYPE_DATA -> onPeer(peerNodeId ?: "", frame.payload)
                         FrameCodec.TYPE_PING -> sendFrame(FrameCodec.TYPE_PONG, frame.payload)
@@ -107,9 +125,13 @@ internal class FreewebLink(
 
     fun sendFrame(type: Int, payload: ByteArray): Boolean {
         if (!ready) return false
-        val frame = FrameCodec.encodeFrame(type, payload)
-        val ct = tx!!.encryptWithAd(frame)
-        return rawSend(ct)
+        synchronized(txLock) {
+            // Re-check inside the lock: the link may have closed while waiting.
+            if (!ready) return false
+            val frame = FrameCodec.encodeFrame(type, payload)
+            val ct = tx!!.encryptWithAd(frame)
+            return rawSend(ct)
+        }
     }
 
     fun sendPacket(p: Map<String, Any?>): Boolean {
@@ -179,7 +201,7 @@ internal class FreewebNode(
     /** BNS name records learned from 'bns.name' NOTIFY packets (name -> record). */
     val nameRecords = ConcurrentHashMap<String, Map<String, Any?>>()
 
-    private var announceSeq = 0L
+    private val announceSeq = java.util.concurrent.atomic.AtomicLong(0)
     private val floodGate = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
     @Volatile var gatewayDescriptor: Map<String, Any?>? = null // non-null => this node is a gateway
     var onEvent: ((String, Any?) -> Unit)? = null
@@ -292,11 +314,11 @@ internal class FreewebNode(
     // -----------------------------------------------------------------------
 
     private fun announceBody(): MutableMap<String, Any?> {
-        announceSeq++
+        val seqNow = announceSeq.incrementAndGet()
         val gw = gatewayDescriptor
         return linkedMapOf(
             "origin" to identity.nodeId,
-            "seq" to announceSeq,
+            "seq" to seqNow,
             "neighbors" to links.keys.toList(),
             "gateway" to (gw != null),
             "gatewayInfo" to gw?.get("info"),
@@ -559,7 +581,7 @@ internal class FreewebNode(
         if (path.isEmpty()) return false
         if (!links.containsKey(path[0])) return false
         for (i in 1 until path.size - 1) {
-            if (!topology.nodes.containsKey(path[i]) && !links.containsKey(path[i])) return false
+            if (!topology.hasNode(path[i]) && !links.containsKey(path[i])) return false
         }
         return true
     }

@@ -4,7 +4,7 @@
 #
 #  Turns a Raspberry Pi (or any Linux box) with a Wi-Fi adapter into a FREEWEB
 #  station:
-#     wlan1 (AP, SSID "FREEWEB") ── hostapd
+#     wlan1 (AP, SSID "FREE-WEB") ── hostapd
 #          │
 #          ├── dnsmasq: DHCP + DNS  → 127.0.0.1:46662 (becetti station DNS forwarder)
 #          ├── nftables: redirect tcp/443 → 127.0.0.1:46659 (SNI/TLS proxy)
@@ -14,10 +14,10 @@
 #                        │ FUNP over Noise XX (TCP) to the mesh
 #                        └── gateway(s) ── CONNECT/DNS ── real internet
 #
-#  Clients (phones/PCs) just join Wi-Fi "FREEWEB" and browse. No app needed.
+#  Clients (phones/PCs) just join Wi-Fi "FREE-WEB" and browse. No app needed.
 #
 #  Usage:
-#     sudo ./setup.sh --ap-iface wlan1 --uplink-iface eth0 --ssid FREEWEB \
+#     sudo ./setup.sh --ap-iface wlan1 --uplink-iface eth0 --ssid FREE-WEB \
 #                     --peers gateway.example:46656 [--allowed-hosts "a.com,b.com"] \
 #                     [--dry-run] [--uninstall]
 #
@@ -30,7 +30,7 @@ set -euo pipefail
 
 AP_IFACE="wlan0"
 UPLINK_IFACE="eth0"
-SSID="FREEWEB"
+SSID="FREE-WEB"
 AP_PSK=""            # empty = open network (captive portal style); set for WPA2
 COUNTRY="DZ"
 AP_IP="10.42.0.1/24"
@@ -86,7 +86,7 @@ write_file() { # write_file <path> <mode>  (content on stdin)
 if [ "$(id -u)" != "0" ] && [ "$DRY_RUN" = "0" ]; then die "run as root (sudo) — or pass --dry-run to see what would change"; fi
 
 if [ "$UNINSTALL" = "1" ]; then
-  say "removing FREEWEB station configuration"
+  say "removing FREE-WEB station configuration"
   run systemctl disable --now becetti-station.service 2>/dev/null || true
   for f in /etc/systemd/system/becetti-station.service /etc/dnsmasq.d/freeweb.conf /etc/nftables.d/freeweb.nft /etc/hostapd/hostapd-freeweb.conf /etc/freeweb/station.env; do
     if [ -e "$f" ]; then run rm -f "$f"; fi

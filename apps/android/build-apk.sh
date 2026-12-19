@@ -283,7 +283,7 @@ cat > "$BUILD/rules.pro" <<'EOF'
 -keep class internet.becetti.app.IdentityStore { *; }
 -keep class internet.becetti.app.R { *; }
 -keep class internet.becetti.app.R$* { *; }
--keepattributes *Annotation*, InnerClasses, EnclosingMethod, Signature, Exceptions
+-keepattributes *Annotation*, InnerClasses, EnclosingMethod, Signature, Exceptions, MethodParameters
 -dontwarn java.lang.invoke.**
 -dontwarn kotlin.**
 -dontwarn org.jetbrains.annotations.**
