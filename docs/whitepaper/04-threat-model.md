@@ -164,3 +164,92 @@ Run: `npm test` (root) — 64 tests, all passing.
    body and the client can optionally verify via a pinned content key.
 5. Add per-hop signature chain validation for auditability.
 6. Legal review of gateway operation per jurisdiction before any pilot.
+
+---
+
+## 7. v0.4 addendum — mesh tunnels, mesh DNS, station, phone VPN
+
+These pieces make *ordinary* browsing possible (a browser doing TCP/443 + TLS and
+DNS lookups through the mesh). They change the threat surface; this is the honest
+account of what is and is not protected.
+
+### 7.1 What the gateway can and cannot see (tunnels)
+
+A tunnel (`tunnel.mjs`, `gateway.tunnel.open` + NOTIFY topic `tunnel`) is a raw
+byte pipe to `host:port`. **TLS stays end-to-end** between the user's device and
+the destination server. The gateway:
+
+- **sees**: destination host and port (from `gateway.tunnel.open`), byte counts,
+  timing, and the mesh client's nodeId (the tunnel opener);
+- **cannot see**: plaintext content or TLS session keys (no MITM; it does not
+  terminate TLS);
+- **can**: refuse, rate-limit, close the tunnel, or substitute traffic (an
+  actively malicious gateway can block or tamper, which breaks TLS integrity —
+  the client's certificate validation detects tampering).
+
+This is the same trust model as any ISP/proxy: metadata visible, content not.
+
+### 7.2 Tunnel policy & abuse controls (implemented)
+
+- `allowTunnel` default **false** — a gateway must opt in.
+- `tunnelPorts` default `['443','80']` — other ports refused (`port_not_allowed`).
+- `tunnelMaxTunnelsPerNode` (8), `tunnelMaxTunnels` (64), `tunnelIdleTimeoutMs`
+  (45 s), `tunnelMaxBytesPerTunnel` (256 MiB), `tunnelConnectTimeoutMs` (10 s).
+- SSRF guard: `resolvePublic` refuses private/loopback/link-local destinations
+  unless the operator explicitly set the test seam `allowPrivate`.
+- Same `allowedHosts`/`blockedHosts` policy as `gateway.http`.
+- Only the opener may use a tunnel (`rec.peer !== from` → ignored).
+
+### 7.3 DNS over the mesh (`gateway.dns`)
+
+- Same host allow/deny policy as HTTP/tunnels; only `A`, `AAAA`, `CNAME`.
+- Unknown names answer **rcode 3 (NXDOMAIN)** so clients fail fast.
+- The gateway sees every name its clients resolve (inherent to being the
+  resolver). A client that does not trust the gateway's resolver can use its own
+  DoH/DoT resolver encrypted end-to-end inside a tunnel (port 443, allowed).
+
+### 7.4 The station (Raspberry Pi / Linux)
+
+- Terminates the client's **TLS only at the SNI read** — it parses the
+  ClientHello to learn the SNI, then relays the ClientHello bytes untouched into
+  a mesh tunnel to `SNI:443`. It does **not** hold certificates or decrypting
+  keys for destinations.
+- Exposes local proxies on loopback (`127.0.0.1:46659/46660/46661/46668`) and a
+  local DNS forwarder (`46662/udp`). These are only reachable from the station
+  host and from Wi-Fi clients redirected by nftables.
+- An attacker on the station's Wi-Fi can use the station the same way a normal
+  client can (it is an open/PSK Wi-Fi AP — use WPA2/3 with a PSK, see setup.sh).
+- `http://127.0.0.1:46661/__station` exposes local counters only (no secrets).
+
+### 7.5 Phone VPN (`BecettiVpnService`)
+
+- The VPN is a local TUN for DNS + Android's per-VPN HTTP proxy (API 29+) pointed
+  at an in-app CONNECT proxy (127.0.0.1:46671). Traffic then goes through mesh
+  tunnels; **TLS stays end-to-end**.
+- The phone's own FUNP link and the loopback proxy are excluded from the VPN
+  (`addDisallowedApplication(packageName)`) to avoid a routing loop.
+- **Limitation:** apps that ignore the HTTP proxy and open raw TCP/UDP are not
+  carried (no user-space TCP/IP stack yet). Browsers honour the proxy.
+- The phone's identity (Ed25519 seed) is stored in app-private storage
+  (`files/freeweb-identity.json`), not exported; `allowBackup=false`.
+
+### 7.6 Kotlin engine parity
+
+The in-app engine (`FreewebCrypto/Noise/Packet/Node.kt`) is pure Kotlin and
+tested against the Node.js core (`kotlin-interop.test.mjs`): Noise XX handshake,
+binding signatures, signed ANNOUNCE, gateway discovery across 2 hops, DNS, HTTP
+and a tunnel echo. The crypto is checked against RFC vectors (SHA-256, HKDF,
+ChaCha20-Poly1305 RFC 8439 §2.8.2, X25519 RFC 7748 §6.1, Ed25519 RFC 8032 §7.1).
+
+### 7.7 What is still NOT protected / not done
+
+- No external audit; no formal verification of the Kotlin crypto
+  implementations (they match RFC vectors and interop with OpenSSL-backed Node,
+  but are home-grown — for production, prefer a vetted crypto library on Android
+  if one can be bundled).
+- No traffic-shaping resistance / no cover traffic; an observer on the station's
+  Wi-Fi sees a client talking TLS to the station (SNI is in the clear up to the
+  station — normal for TLS).
+- No user authentication on the station's Wi-Fi by default beyond WPA PSK.
+- Metadata (who talks to what host) is visible to the gateway and to the mesh
+  nodes on the path.

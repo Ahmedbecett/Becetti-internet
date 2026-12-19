@@ -88,8 +88,9 @@ Usage:
                     [--allow-tunnel] [--tunnel-ports 443,80] [--no-dns]
                     (--allow-tunnel lets a FREEWEB station serve real TLS browsers: CONNECT-style byte streams)
   becetti daemon    [--port 46656] [--name NAME] [--peers ...] [--local-port 46657] [--site DIR] [--site-name NAME] [--no-discovery]
-  becetti station   [--port 46656] [--name NAME] [--peers ...] [--proxy-port 46658] [--dns-port 46659] [--socks-port 46668]
-                    (FREEWEB station: mesh node + local HTTP CONNECT/SOCKS5 proxy + DNS forwarder)
+  becetti station   [--port 46656] [--name NAME] [--peers ...] [--proxy-port 46661] [--dns-port 46662]
+                    [--socks-port 46668] [--transparent-tls-port 46659] [--transparent-http-port 46660]
+                    (FREEWEB station: mesh node + CONNECT/SOCKS5 proxies + transparent SNI/HTTP proxies + DNS forwarder)
   becetti relay     [--port 46656] [--name NAME] [--peers ...]  (relay + rendezvous mediator for NAT'd peers)
   becetti info      [--data-dir ~/.becetti]
 

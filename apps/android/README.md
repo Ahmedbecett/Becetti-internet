@@ -1,15 +1,29 @@
 # Becetti Internet — تطبيق أندرويد (Kotlin، بدون أي مكتبات خارجية)
 
-> **بصراحة:** التطبيق **عميل** لعقدة FUNP تعمل على حاسوب (أو على الشبكة المحلية).
-> لا يحتوي بعد على محرك FUNP أصلي بلغة Kotlin (Noise XX + mesh) — ذلك في خارطة الطريق.
-> ما يلي **مُتحقَّق منه فعلياً** في هذا المستودع: تم بناء APK موقّع هنا، وتم فحصه
-> (`apksigner verify` + `aapt2 dump badging` + فحص الـ dex). لم يُشغَّل على هاتف حقيقي
-> بعد (لا يوجد جهاز/محاكي في بيئة البناء) — هذه حدود معلنة، لا ادعاء.
+> **v0.4 — تحديث كبير:** التطبيق صار يحمل **محرك FUNP أصلياً بلغة Kotlin** داخل الـ APK
+> (`FreewebCrypto/Noise/Packet/Node.kt`): مصافحة Noise XX، توقيع Ed25519 للحزم،
+> إعلانات link-state، توجيه متعدد القفزات، REQ/RES، **أنفاق TCP (CONNECT-style)**،
+> وDNS عبر `gateway.dns`. المحرك **مختبَر تبادلياً** ضد نواة Node.js
+> (`packages/funp-core/test/kotlin-interop.test.mjs`: قفزتان، Noise، إعلان، اكتشاف
+> بوابة، DNS، HTTP، ونفق صدى بايتات).
+>
+> **وضعان في تطبيق واحد:**
+> - **وضع المستخدم:** اكتشاف المحطات تلقائياً على Wi-Fi (`StationScanner`) + **VPN**
+>   (`BecettiVpnService`): DNS عبر الـ tun يُجاب من `gateway.dns`، وHTTP(S) عبر بروكسي
+>   CONNECT داخلي يمرّ بأنفاق mesh (TLS يبقى طرفاً لطرف، بلا MITM). المتصفحات على
+>   أندرويد 10+ تُوجَّه تلقائياً عبر `setHttpProxy`.
+> - **وضع العقدة/المحطة:** الهاتف يشغّل عقدة FUNP حقيقية (هوية Ed25519 محفوظة على
+>   الجهاز) ويمرّر الحزم للشبكة.
+>
+> **حدود معلنة:** لم يُثبَّت/يُشغَّل APK v0.4 على هاتف حقيقي بعد (لا جهاز في بيئة
+> البناء). التطبيقات التي تتجاهل بروكسي HTTP وتستخدم TCP/UDP خاماً لا تُحمَل عبر VPN
+> (لا يوجد مكدّس TCP في فضاء المستخدم بعد). APK موقّع بمفتاح debug.
+> اختبار الميدان: `docs/deploy-station.md` + `node tools/fieldtest.mjs --station <ip>`.
 
 ## ✅ APK جاهز — من داخل المستودع
 
 ```
-apps/android/Becetti-Internet.apk              (82,897 bytes ≈ 84 KB، موقّع بمفتاح debug، APK Signature Scheme v2)
+apps/android/Becetti-Internet.apk              (216,475 bytes ≈ 212 KB، v0.4.0، موقّع بمفتاح debug، APK Signature Scheme v2)
 apps/android/build/Becetti-Internet.apk        (نفس الملف، ناتج البناء في build/ المستثناة من Git)
 ```
 الملف مضمّن في المستودع أيضاً (`apps/android/Becetti-Internet.apk`) حتى تستطيع تنزيله
@@ -40,7 +54,7 @@ Gradle ولا حزم Android SDK. السكربت يحمّل الأدوات مر�
 | 5 | `zipalign` | Android SDK إن وُجد، وإلا `zipalign.py` المرفق (تنفيذ Python نقي) |
 
 ثم: `aapt2 compile` ← `aapt2 link --java` (R.java) ← `ecj` لـ R.java ← `kotlinc`
-لكل ملفات `.kt` ← **R8** (shrinking، يحافظ على الأنشطة الثلاثة + R، ويضمّ stdlib)
+لكل ملفات `.kt` ← **R8** (shrinking، يحافظ على الأنشطة + `BecettiVpnService` + `Freeweb*` + `StationScanner` + `IdentityStore` + R، ويضمّ stdlib)
 ← `zip -0 classes.dex` ← `zipalign` (محاذاة 4KB لـ `resources.arsc` و`classes.dex`)
 ← `apksigner sign` ← `apksigner verify`.
 
