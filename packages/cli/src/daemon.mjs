@@ -176,7 +176,7 @@ export function createDaemonHandler({ node, discovery = null, siteHost = null })
               name: body.name,
               site: body.site || undefined,
               services: Array.isArray(body.services) ? body.services : ['web'],
-              seq: Number.isFinite(body.seq) ? body.seq : Date.now(),
+              seq: Number.isFinite(body.seq) ? body.seq : Math.floor(Date.now() / 1000),
             });
             await node.publishName(rec);
             return json(res, 200, { ok: true, record: rec });
