@@ -274,6 +274,10 @@ cat > "$BUILD/rules.pro" <<'EOF'
 -keep public class internet.becetti.app.MainActivity { *; }
 -keep public class internet.becetti.app.BrowserActivity { *; }
 -keep public class internet.becetti.app.PeersActivity { *; }
+-keep class internet.becetti.app.BecettiVpnService { *; }
+-keep class internet.becetti.app.Freeweb* { *; }
+-keep class internet.becetti.app.StationScanner { *; }
+-keep class internet.becetti.app.IdentityStore { *; }
 -keep class internet.becetti.app.R { *; }
 -keep class internet.becetti.app.R$* { *; }
 -keepattributes *Annotation*, InnerClasses, EnclosingMethod, Signature, Exceptions

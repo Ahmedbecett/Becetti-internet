@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#070C18"
-    android:padding="16dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -14,27 +14,202 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Becetti Internet"
+            android:text="FREEWEB"
             android:textColor="#E7EEFB"
-            android:textSize="24sp"
+            android:textSize="26sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="FREEWEB Universal Internet Engine — واجهة الهاتف"
+            android:text="إنترنت مشترك — وضع المستخدم ووضع العقدة"
             android:textColor="#8EA3C4"
             android:textSize="13sp"
-            android:paddingBottom="12dp" />
+            android:paddingBottom="10dp" />
 
-        <TextView
-            android:id="@+id/connectionState"
+        <!-- ================= MODE SWITCH ================= -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:padding="10dp"
-            android:text="جاري الاتصال…"
-            android:textColor="#FCD34D"
-            android:textSize="14sp" />
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
+
+            <Button
+                android:id="@+id/modeUserButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="مستخدم" />
+
+            <Button
+                android:id="@+id/modeNodeButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="عقدة / محطة" />
+        </LinearLayout>
+
+        <!-- ================= USER MODE PANEL ================= -->
+        <LinearLayout
+            android:id="@+id/userPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/vpnStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="6dp"
+                android:text="وضع المستخدم: لم يبدأ VPN بعد"
+                android:textColor="#FCD34D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/vpnStats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="6dp"
+                android:text=""
+                android:textColor="#8EA3C4"
+                android:textSize="12sp"
+                android:lineSpacingExtra="3dp" />
+
+            <Button
+                android:id="@+id/vpnButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="تشغيل VPN — تصفّح عبر شبكة FREEWEB" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingTop="14dp"
+                android:paddingBottom="4dp"
+                android:text="المحطات القريبة (تكتشف تلقائياً عبر Wi-Fi)"
+                android:textColor="#E7EEFB"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/stationList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="جارٍ البحث عن محطات FREEWEB…"
+                android:textColor="#8EA3C4"
+                android:textSize="13sp"
+                android:lineSpacingExtra="4dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <EditText
+                    android:id="@+id/stationInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="عنوان المحطة host:46656"
+                    android:inputType="textUri"
+                    android:textColor="#E7EEFB"
+                    android:textColorHint="#51637F"
+                    android:importantForAutofill="no" />
+
+                <Button
+                    android:id="@+id/useStationButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="استخدام" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/scanButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="إعادة البحث عن المحطات" />
+        </LinearLayout>
+
+        <!-- ================= NODE MODE PANEL ================= -->
+        <LinearLayout
+            android:id="@+id/nodePanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/nodeStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="6dp"
+                android:text="وضع العقدة: الهاتف يساعد الشبكة"
+                android:textColor="#FCD34D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingBottom="6dp"
+                android:text="الهاتف يشغّل عقدة FUNP حقيقية داخل التطبيق (الهوية، Noise XX، الإعلانات، التمرير). يحفظ ملف تعريف الهوية على الجهاز."
+                android:textColor="#8EA3C4"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <EditText
+                    android:id="@+id/nodePeerInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="peer host:46656"
+                    android:inputType="textUri"
+                    android:textColor="#E7EEFB"
+                    android:textColorHint="#51637F"
+                    android:importantForAutofill="no" />
+
+                <Button
+                    android:id="@+id/nodeConnectButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="اتصال" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/nodeStartButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="تشغيل العقدة" />
+
+            <TextView
+                android:id="@+id/nodeInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text=""
+                android:textColor="#8EA3C4"
+                android:textSize="12sp"
+                android:lineSpacingExtra="3dp" />
+        </LinearLayout>
+
+        <!-- ================= LEGACY DAEMON API (collapsed) ================= -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingTop="20dp"
+            android:paddingBottom="4dp"
+            android:text="خيارات متقدمة: الاتصال بمحرك FUNP خارجي (daemon)"
+            android:textColor="#51637F"
+            android:textSize="12sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -51,70 +226,65 @@
                 android:inputType="textUri"
                 android:textColor="#E7EEFB"
                 android:textColorHint="#51637F"
-                android:importantForAutofill="no" />
+                android:importantForAutofill="no"
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/saveApiButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="حفظ" />
+                android:text="حفظ"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
-            android:layout_width="wrap_content"
+            android:id="@+id/connectionState"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="8dp"
-            android:text="العنوان الافتراضي هو المحرك المحلي على الجهاز (عبر adb forward tcp:46657 tcp:46657)، أو عنوان الحاسوب في الشبكة المحلية."
-            android:textColor="#8EA3C4"
+            android:padding="6dp"
+            android:text="جاري الاتصال…"
+            android:textColor="#FCD34D"
             android:textSize="12sp" />
 
         <TextView
             android:id="@+id/statusText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="16dp"
-            android:paddingBottom="16dp"
+            android:paddingBottom="8dp"
             android:text="—"
-            android:textColor="#E7EEFB"
-            android:textSize="14sp"
-            android:lineSpacingExtra="4dp" />
-
-        <Button
-            android:id="@+id/browserButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="المتصفح (عبر البوابة)" />
-
-        <Button
-            android:id="@+id/peersButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="إدارة العقد (Peers)" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingTop="18dp"
-            android:text="بوابات الإنترنت"
-            android:textColor="#E7EEFB"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:textColor="#8EA3C4"
+            android:textSize="12sp"
+            android:lineSpacingExtra="3dp" />
 
         <TextView
             android:id="@+id/gatewaysText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="6dp"
             android:paddingBottom="8dp"
-            android:text="—"
+            android:text=""
             android:textColor="#8EA3C4"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
-        <Button
-            android:id="@+id/probeButton"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="فحص البوابات (RTT حقيقي)" />
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/browserButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="المتصفح"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/peersButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="العقد"
+                android:textSize="13sp" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>
