@@ -1,8 +1,10 @@
 package internet.becetti.app
 
+import android.app.Activity
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.util.Base64
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -10,17 +12,20 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
 
 /**
- * Minimal in-app browser that fetches pages *through the mesh gateway*
- * (/api/fetch on the local FUNP daemon) and renders them in a WebView.
+ * In-app browser:
+ *   - `name.becetti` (or .freeweb / .bns / a bare label) -> fetched from inside
+ *     the mesh through Becetti Web (/api/web) — no public internet involved.
+ *   - `https://…` -> fetched through an authorized exit gateway (/api/fetch).
  *
- * Web-only search engines are NOT bundled; the app opens pages by URL only.
+ * Link clicks inside a rendered page are intercepted and routed through the
+ * Same mesh path (never directly from the WebView), so the device does not
+ * need its own internet connection for in-mesh pages.
+ *
+ * JavaScript is disabled in the WebView (security default). Framework-only.
  */
-class BrowserActivity : AppCompatActivity() {
+class BrowserActivity : Activity() {
 
     private lateinit var api: BecettiApi
     private lateinit var urlInput: EditText
@@ -29,6 +34,7 @@ class BrowserActivity : AppCompatActivity() {
     private lateinit var imageView: ImageView
     private lateinit var scroll: ScrollView
     private lateinit var statusView: TextView
+    private lateinit var titleView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,61 +47,71 @@ class BrowserActivity : AppCompatActivity() {
         imageView = findViewById(R.id.imageView)
         scroll = findViewById(R.id.scroll)
         statusView = findViewById(R.id.browserStatus)
+        titleView = findViewById(R.id.browserTitle)
 
-        webView.settings.javaScriptEnabled = false // security: sandboxed, no JS by default
+        webView.settings.javaScriptEnabled = false
         webView.settings.domStorageEnabled = false
-        webView.webViewClient = WebViewClient()
+        webView.settings.loadsImagesAutomatically = true
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val next = request?.url?.toString() ?: return false
+                // Route every navigation through the FUNP node, never direct.
+                Bg.ui { urlInput.setText(next); openUrl(next) }
+                return true
+            }
+        }
         webView.setBackgroundColor(0xFFFFFFFF.toInt())
 
-        findViewById<Button>(R.id.goButton).setOnClickListener { openUrl() }
-        urlInput.setText("welcome.becetti")
+        findViewById<Button>(R.id.goButton).setOnClickListener { openUrl(urlInput.text.toString().trim()) }
 
-        // Show the known BNS names as a hint line under the address bar so the
-        // user can tap a name instead of typing it.
-        lifecycleScope.launch {
-            try {
-                val names = api.names()
-                if (names.isNotEmpty()) {
-                    statusView.text = "أسماء داخل الشبكة: " + names.joinToString(" · ") { it.name }
-                }
-            } catch (_: Exception) {
-            }
+        val start = intent.getStringExtra(EXTRA_URL) ?: "welcome.becetti"
+        urlInput.setText(start)
+        openUrl(start)
+
+        Bg.run({ runCatching { api.names().joinToString(" · ") { it.name } }.getOrElse { "" } }) { names ->
+            if (names.isNotEmpty()) titleView.text = "أسماء داخل الشبكة: $names"
         }
     }
 
-    private fun openUrl() {
-        val url = urlInput.text.toString().trim()
+    override fun onDestroy() {
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    private fun openUrl(url: String) {
         if (url.isEmpty()) return
-        // Becetti names (a.becetti / a.freeweb / a.bns / bare label) are fetched
-        // from inside the mesh (Becetti Web); http(s) URLs go through a gateway.
-        val lower = url.lowercase()
-        val host = lower.removePrefix("becetti://").substringBefore('/')
-        val looksLikeName = lower.startsWith("becetti://") ||
-            (!lower.startsWith("http://") && !lower.startsWith("https://") &&
-                (!host.contains('.') || host.endsWith(".becetti") || host.endsWith(".freeweb") || host.endsWith(".bns")))
-        statusView.text = if (looksLikeName) "جاري الجلب من الشبكة الداخلية (Becetti Web)…" else "جاري الجلب عبر الشبكة…"
+        val inMesh = api.isBecettiName(url)
+        statusView.text = if (inMesh) "جاري الجلب من الشبكة الداخلية (Becetti Web)…" else "جاري الجلب عبر بوابة الخروج…"
         webView.visibility = WebView.INVISIBLE
         textView.visibility = TextView.GONE
         imageView.visibility = ImageView.GONE
         scroll.visibility = ScrollView.GONE
 
-        lifecycleScope.launch {
-            when (val res = api.fetch(urlInput.text.toString().trim())) {
-                is FetchResult.Ok -> render(res)
-                is FetchResult.Error -> statusView.text = "فشل: ${res.message}"
-            }
-        }
+        Bg.run(
+            work = { api.fetch(url) },
+            done = { res ->
+                when (res) {
+                    is FetchResult.Ok -> render(res, url, inMesh)
+                    is FetchResult.Error -> statusView.text = "فشل الجلب: ${res.message}"
+                }
+            },
+            onError = { t -> statusView.text = "خطأ غير متوقع: ${t.message}" },
+        )
     }
 
-    private fun render(res: FetchResult.Ok) {
+    private fun render(res: FetchResult.Ok, requested: String, inMesh: Boolean) {
         val via = res.viaNodeId?.take(8)?.plus("…") ?: "—"
-        statusView.text = "HTTP ${res.status} · ${res.bytes.size / 1024} KB · ${res.elapsedMs} ms · عبر البوابة $via"
+        val kb = if (res.bytes.size >= 1024) String.format("%.1f KB", res.bytes.size / 1024.0) else "${res.bytes.size} B"
+        statusView.text = "HTTP ${res.status} · $kb · ${res.elapsedMs} ms · ${if (inMesh) "داخل الشبكة" else "عبر $via"}"
+
         val ct = res.contentType.lowercase()
         when {
-            ct.contains("text/html") -> {
+            ct.contains("text/html") || ct.contains("application/xhtml") -> {
                 val html = String(res.bytes, Charsets.UTF_8)
+                // Base URL lets relative links resolve; clicks are still intercepted above.
+                val base = if (inMesh) "http://${BecettiNames.parseBecetti(requested).first}/" else requested
                 webView.visibility = WebView.VISIBLE
-                webView.loadDataWithBaseURL(urlInput.text.toString(), html, "text/html", "utf-8", null)
+                webView.loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
             }
             ct.contains("image/") -> {
                 val bmp = BitmapFactory.decodeByteArray(res.bytes, 0, res.bytes.size)
@@ -104,10 +120,11 @@ class BrowserActivity : AppCompatActivity() {
                     imageView.setImageBitmap(bmp)
                 } else {
                     textView.visibility = TextView.VISIBLE
-                    textView.text = "صورة غير مدعومة"
+                    scroll.visibility = ScrollView.VISIBLE
+                    textView.text = "صورة غير مدعومة لهذا النوع: $ct"
                 }
             }
-            ct.startsWith("text/") || ct.contains("json") || ct.contains("xml") -> {
+            ct.startsWith("text/") || ct.contains("json") || ct.contains("xml") || ct.contains("javascript") -> {
                 textView.visibility = TextView.VISIBLE
                 scroll.visibility = ScrollView.VISIBLE
                 textView.text = String(res.bytes, Charsets.UTF_8).take(200_000)
@@ -115,9 +132,13 @@ class BrowserActivity : AppCompatActivity() {
             else -> {
                 textView.visibility = TextView.VISIBLE
                 scroll.visibility = ScrollView.VISIBLE
-                textView.text = "نوع المحتوى غير مدعوم للعرض: ${res.contentType} (${res.bytes.size} بايت)\n" +
-                    Base64.encodeToString(res.bytes, Base64.NO_WRAP).take(200)
+                textView.text = "نوع المحتوى غير مدعوم للعرض: ${res.contentType} (${res.bytes.size} بايت)\n\n" +
+                    Base64.encodeToString(res.bytes.copyOfRange(0, minOf(res.bytes.size, 300)), Base64.NO_WRAP)
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_URL = "internet.becetti.app.URL"
     }
 }
