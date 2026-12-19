@@ -14,11 +14,12 @@
  *   - gateway.stats     usage counters (no per-user browsing history kept)
  */
 import { MeshNode } from './engine.mjs';
-import { fetchUrl, HttpFetchError } from './httpfetch.mjs';
+import { fetchUrl, HttpFetchError, isPublicAddress } from './httpfetch.mjs';
 import { PROTOCOL_VERSION, PacketType } from './constants.mjs';
 import { sendHttpResponse } from './http-server.mjs';
 import { LRUMap } from './util.mjs';
 import { sha256 } from './crypto.mjs';
+import { GatewayTunnels } from './tunnel.mjs';
 
 export const DEFAULT_GATEWAY_POLICY = Object.freeze({
   /** If non-empty, only these hosts (and subdomains) may be fetched. */
@@ -48,7 +49,34 @@ export const DEFAULT_GATEWAY_POLICY = Object.freeze({
   cacheTtlMs: 60000,
   /** Background uplink self-check interval (ms). 0 disables it. */
   probeIntervalMs: 30000,
+  /**
+   * TCP tunnels (CONNECT-style byte streams so a device behind a station can
+   * do end-to-end TLS). OFF by default: opening tunnels is a bigger trust
+   * decision than fetching a URL, so the operator must opt in explicitly.
+   */
+  allowTunnel: false,
+  /** Ports a tunnel may connect to. */
+  tunnelPorts: ['443', '80'],
+  /** Max simultaneous tunnels per requesting node. */
+  tunnelMaxTunnelsPerNode: 8,
+  /** Max simultaneous tunnels in total. */
+  tunnelMaxTunnels: 64,
+  /** Close a tunnel after this much silence (ms). */
+  tunnelIdleTimeoutMs: 45000,
+  /** TCP connect timeout for a tunnel destination (ms). */
+  tunnelConnectTimeoutMs: 10000,
+  /** Hard byte budget per tunnel (up + down). */
+  tunnelMaxBytesPerTunnel: 256 * 1024 * 1024,
+  /** DNS service: allow `gateway.dns` lookups (uses the same host allow-list). */
+  allowDns: true,
+  /** Tunnel / DNS sweep interval (ms). 0 disables the sweeper (tests). */
+  tunnelSweepIntervalMs: 5000,
 });
+
+/** Public-address check used by the DNS handler (mirrors httpfetch SSRF rules). */
+function isPublicAddressLoose(address) {
+  return isPublicAddress(address);
+}
 
 export class Gateway {
   /**
@@ -62,11 +90,13 @@ export class Gateway {
    * @param {object} [opts.options] MeshNode options
    * @param {object} [opts.logger]
    */
-  constructor({ identity, network = null, name = 'gateway', operator = '', policyNote = '', policy = {}, options = {}, logger = null, fetchOpts = {} }) {
+  constructor({ identity, network = null, name = 'gateway', operator = '', policyNote = '', policy = {}, options = {}, logger = null, fetchOpts = {}, dnsLookup = null }) {
     this.policy = { ...DEFAULT_GATEWAY_POLICY, ...policy };
     // `fetchOpts` is a TEST seam ({ lookup, allowPrivate }). It must never be
     // set in production: the defaults enforce SSRF protection.
     this.fetchOpts = fetchOpts;
+    /** TEST seam: custom lookup for `gateway.dns` (defaults to dns.lookup). */
+    this.dnsLookup = dnsLookup;
     this.operator = operator;
     this.policyNote = policyNote;
     this._rate = new Map(); // nodeId -> {windowStart, count}
@@ -111,7 +141,9 @@ export class Gateway {
         name,
         info: {
           name,
-          services: ['gateway.http', 'gateway.info', 'gateway.stats'],
+          services: this.policy.allowTunnel
+            ? ['gateway.http', 'gateway.info', 'gateway.stats', 'gateway.tunnel', 'gateway.dns']
+            : ['gateway.http', 'gateway.info', 'gateway.stats', 'gateway.dns'],
           operator,
           policyNote,
           allowedHostsPattern: this.policy.allowedHosts.length ? this.policy.allowedHosts.join(',') : '*',
@@ -151,6 +183,82 @@ export class Gateway {
       load: this.load,
     }));
     this.node.onRequest('gateway.stats', () => ({ ...this.usage, uniqueClients: this._clients.size, health: this.health, latencyMs: Math.round(this.latencyMs || 0), load: this.load }));
+    // --- Mesh DNS (`gateway.dns`): lets a station/phone resolve names through the mesh ---
+    this._dnsLookup = null; // test seam set via opts.dnsLookup
+    if (this.policy.allowDns !== false) {
+      this.node.onRequest('gateway.dns', (ctx) => this._handleDns(ctx));
+    }
+    // --- Mesh tunnels (`gateway.tunnel.open` + 'tunnel' NOTIFY stream) ---
+    this.tunnels = null;
+    if (this.policy.allowTunnel) {
+      // tunnel.mjs does not import gateway.mjs, so a static import has no cycle.
+      this.tunnels = new GatewayTunnels({ gateway: this, lookup: this.dnsLookup || undefined });
+      const sweepMs = this.policy.tunnelSweepIntervalMs;
+      if (Number.isFinite(sweepMs) && sweepMs > 0) {
+        this._tunnelSweepTimer = setInterval(() => this.tunnels?.sweep(), sweepMs);
+        if (this._tunnelSweepTimer.unref) this._tunnelSweepTimer.unref();
+      }
+    }
+  }
+
+  /**
+   * `gateway.dns` handler: resolve a name for a mesh client.
+   * Enforces the same allow/deny host policy as gateway.http and refuses
+   * private/loopback answers unless the caller is a test seam.
+   */
+  async _handleDns({ from, payload, fail }) {
+    const p = payload || {};
+    const name = String(p.name || '').trim().toLowerCase().replace(/\.$/, '');
+    const type = String(p.type || 'A').toUpperCase();
+    if (!name || !/^[a-z0-9_.-]+$/.test(name)) return fail('bad_name: invalid DNS name');
+    if (!['A', 'AAAA', 'CNAME'].includes(type)) return fail(`bad_type: unsupported record type ${type}`);
+    const blockedHosts = this.policy.blockedHosts || [];
+    if (blockedHosts.some((b) => name === b.toLowerCase() || name.endsWith('.' + b.toLowerCase()))) {
+      return fail(`blocked_host: host ${name} is blocked by gateway policy`);
+    }
+    const allowedHosts = this.policy.allowedHosts || [];
+    if (allowedHosts.length && !allowedHosts.some((a) => name === a.toLowerCase() || name.endsWith('.' + a.toLowerCase()))) {
+      return fail(`host_not_allowed: host ${name} is not in the gateway allow-list`);
+    }
+    this.usage.dnsQueries = (this.usage.dnsQueries || 0) + 1;
+    try {
+      const { resolvePublic } = await import('./httpfetch.mjs');
+      // resolvePublic checks every address is public and (with the test seam)
+      // honours allowPrivate; we only need the first answer for A/AAAA.
+      const r = await resolvePublic(name, { lookup: this.dnsLookup || undefined, allowPrivate: this.fetchOpts?.allowPrivate ?? false });
+      const ttl = 60;
+      if (type === 'A' && r.family === 4) return { name, type, rcode: 0, answers: [{ name, type: 'A', ttl, address: r.address }] };
+      if (type === 'AAAA' && r.family === 6) return { name, type, rcode: 0, answers: [{ name, type: 'AAAA', ttl, address: r.address }] };
+      // Try the requested family explicitly when the first answer was the other one.
+      const dnsMod = await import('node:dns/promises');
+      const lookup = this.dnsLookup || dnsMod.default.lookup;
+      let list;
+      try {
+        list = await lookup(name, { all: true, verbatim: true });
+      } catch (err) {
+        return { name, type, rcode: 3, answers: [], error: err.code || err.message };
+      }
+      if (!Array.isArray(list)) list = [list];
+      const wantFamily = type === 'AAAA' ? 6 : 4;
+      const allowed = list.filter((a) => a && a.address && (this.fetchOpts?.allowPrivate === true || isPublicAddressLoose(a.address)));
+      const match = allowed.filter((a) => (a.family || (a.address.includes(':') ? 6 : 4)) === wantFamily);
+      if (!match.length) return { name, type, rcode: allowed.length ? 0 : 3, answers: [] };
+      return {
+        name,
+        type,
+        rcode: 0,
+        answers: match.map((a) => ({ name, type, ttl, address: a.address })),
+      };
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (/blocked_|host_not_allowed/.test(msg)) return fail(msg);
+      // "no such name" must be NXDOMAIN (3) so phones/browsers fail fast
+      // instead of retrying SERVFAIL against every resolver.
+      if (/ENOTFOUND|dns lookup failed|no addresses|EAI_NONAME/i.test(msg)) {
+        return { name, type, rcode: 3, answers: [], error: msg };
+      }
+      return { name, type, rcode: 2, answers: [], error: msg };
+    }
   }
 
   get nodeId() {
@@ -176,8 +284,12 @@ export class Gateway {
   }
 
   async stop() {
+    this._stoppedStart = true;
     if (this._probeTimer) clearInterval(this._probeTimer);
     this._probeTimer = null;
+    if (this._tunnelSweepTimer) clearInterval(this._tunnelSweepTimer);
+    this._tunnelSweepTimer = null;
+    this.tunnels?.stop();
     // also stop any standalone HTTP endpoint if started
     await this.httpServer?.close();
     await this.node.stop();

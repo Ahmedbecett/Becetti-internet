@@ -44,7 +44,7 @@ const BLOCKED_RESPONSE_HEADERS = new Set([
   'content-length', 'alt-svc', 'strict-transport-security', 'public-key-pins',
 ]);
 
-function isPublicAddress(address) {
+export function isPublicAddress(address) {
   if (net.isIPv4(address)) return !isPrivateHost(address);
   if (net.isIPv6(address)) {
     const low = address.toLowerCase();

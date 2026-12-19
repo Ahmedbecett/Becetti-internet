@@ -34,7 +34,7 @@ export { SiteHost, sanitizeSitePath, MIME_TYPES, WEB_MAX_FILE_BYTES } from './we
 export { Rendezvous, Relay, RENDEZVOUS_SERVICE, RELAY_SERVICE } from './relay.mjs';
 export { WsNetwork, BrowserNetwork, normalizeWsUrl } from './network.mjs';
 export { encodeFrame, FrameDecoder, FrameError, encodeLP, LPDecoder } from './frame.mjs';
-export { fetchUrl, resolvePublic, HttpFetchError } from './httpfetch.mjs';
+export { fetchUrl, resolvePublic, HttpFetchError, isPublicAddress, DEFAULT_ALLOWED_PORTS } from './httpfetch.mjs';
 export { handlePortalRequest, startProxyServer } from './http-server.mjs';
 export * from './constants.mjs';
 export {
@@ -53,3 +53,26 @@ export {
   randomId,
 } from './crypto.mjs';
 export { sleep, nowMs, EWMA, LRUMap, Emitter, createLogger, isPrivateHost, formatBytes, fnv1a } from './util.mjs';
+
+export {
+  TunnelChannel,
+  MeshTunnel,
+  GatewayTunnels,
+  openTunnel,
+  TUNNEL_TOPIC,
+  DEFAULT_TUNNEL_CHUNK,
+  DEFAULT_TUNNEL_WINDOW,
+  DEFAULT_TUNNEL_POLICY,
+} from './tunnel.mjs';
+export {
+  MeshDnsResolver,
+  startDnsForwarder,
+  encodeName,
+  decodeQuery,
+  buildQuery,
+  encodeResponse,
+  parseResponse,
+  DNS_TYPE,
+  DNS_CLASS,
+  DNS_RCODE,
+} from './dns.mjs';

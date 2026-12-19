@@ -4,6 +4,9 @@
  *
  *   becetti node       run a plain FUNP mesh node
  *   becetti gateway    run a FUNP gateway (mesh node + consensual HTTP egress)
+ *   becetti station    run a FREEWEB station: mesh node + local CONNECT/SOCKS5
+ *                      proxy + DNS forwarder (the device behind a Wi-Fi AP or a
+ *                      phone's VPN points here; no app needed on the client)
  *   becetti daemon     run a local node that connects to the mesh and exposes:
  *                        - local HTTP portal/proxy  (http://127.0.0.1:PORT)
  *                        - a local JSON API for apps (Electron shell, Android via
@@ -82,7 +85,11 @@ Usage:
                     [--site DIR] [--site-name NAME] [--no-discovery] [--discovery-port 46656]
   becetti gateway   [--port 46656] [--name NAME] [--peers ...] [--allowed-hosts a.com,b.com] [--rate-limit 120] [--web-port 8080]
                     [--cache-entries 64] [--cache-ttl 60000] [--no-discovery]
+                    [--allow-tunnel] [--tunnel-ports 443,80] [--no-dns]
+                    (--allow-tunnel lets a FREEWEB station serve real TLS browsers: CONNECT-style byte streams)
   becetti daemon    [--port 46656] [--name NAME] [--peers ...] [--local-port 46657] [--site DIR] [--site-name NAME] [--no-discovery]
+  becetti station   [--port 46656] [--name NAME] [--peers ...] [--proxy-port 46658] [--dns-port 46659] [--socks-port 46668]
+                    (FREEWEB station: mesh node + local HTTP CONNECT/SOCKS5 proxy + DNS forwarder)
   becetti relay     [--port 46656] [--name NAME] [--peers ...]  (relay + rendezvous mediator for NAT'd peers)
   becetti info      [--data-dir ~/.becetti]
 
@@ -160,6 +167,11 @@ export async function runGateway(args = {}) {
     maxResponseBytes: args['max-bytes'] ? Number(args['max-bytes']) : DEFAULT_GATEWAY_POLICY.maxResponseBytes,
     cacheMaxEntries: args['cache-entries'] !== undefined ? Number(args['cache-entries']) : DEFAULT_GATEWAY_POLICY.cacheMaxEntries,
     cacheTtlMs: args['cache-ttl'] !== undefined ? Number(args['cache-ttl']) : DEFAULT_GATEWAY_POLICY.cacheTtlMs,
+    // Tunnels (CONNECT-style byte streams; required for a station serving a
+    // browser that speaks TLS itself). OFF unless the operator opts in.
+    allowTunnel: args['allow-tunnel'] === true || args['allow-tunnel'] === '1' || args['allow-tunnel'] === 'true',
+    tunnelPorts: args['tunnel-ports'] ? parseList(args['tunnel-ports']) : DEFAULT_GATEWAY_POLICY.tunnelPorts,
+    allowDns: args['no-dns'] ? false : DEFAULT_GATEWAY_POLICY.allowDns,
   };
 
   const gw = new Gateway({
@@ -180,6 +192,8 @@ export async function runGateway(args = {}) {
   console.log(`listening    : ${host}:${gw.node.listeningPort}`);
   console.log(`peers        : ${peers.join(', ') || '(none)'}`);
   console.log(`policy       : allowedHosts=${allowedHosts.join(',') || '*'} rate=${policy.rateLimitPerMinute}/min maxBytes=${policy.maxResponseBytes}`);
+  console.log(`tunnels      : ${policy.allowTunnel ? `ON ports=${policy.tunnelPorts.join(',')}` : 'off (pass --allow-tunnel to serve browsers via a station)'}`);
+  console.log(`dns          : ${policy.allowDns ? 'on (gateway.dns)' : 'off'}`);
 
   let web = null;
   if (args['web-port'] !== '0') {
@@ -198,6 +212,19 @@ export async function runGateway(args = {}) {
     await gw.stop();
   });
   printPeriodicStatus(gw.node);
+  await new Promise(() => {});
+}
+
+export async function runStationCmd(args = {}) {
+  const { runStation } = await import('../src/station.mjs');
+  const station = await runStation(args, { loadIdentity });
+  const discovery = await attachDiscovery(station.node, args, createLogger('station-disc', { level: args.verbose ? 'debug' : 'info' }));
+  if (discovery) console.log(`discovery      : on (udp multicast 239.255.66.66:${discovery.port})`);
+  wireShutdown(async () => {
+    discovery?.stop();
+    await station.stop();
+  });
+  printPeriodicStatus(station.node);
   await new Promise(() => {});
 }
 
@@ -409,7 +436,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
-  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, relay: runRelay, names: runNames, info: runInfo }[cmd];
+  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, names: runNames, info: runInfo }[cmd];
   if (!run) {
     usage();
     process.exit(cmd ? 1 : 0);
