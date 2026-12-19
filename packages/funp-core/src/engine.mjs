@@ -1636,6 +1636,10 @@ export class MeshNode extends Emitter {
           truncated: !!res.truncated,
           via: gw,
           cached: !!res.cached,
+          // Offline ("quota ran out") answers from a station's on-disk cache.
+          offline: !!res.offline,
+          stale: !!res.stale,
+          ageMs: typeof res.ageMs === 'number' ? res.ageMs : undefined,
           gatewayLatencyMs: Date.now() - startedAt,
           attempts,
         };

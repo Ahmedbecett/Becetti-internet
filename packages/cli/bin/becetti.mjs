@@ -95,6 +95,9 @@ Usage:
   becetti gateway   [--port 46656] [--name NAME] [--peers ...] [--allowed-hosts a.com,b.com] [--rate-limit 120] [--web-port 8080]
                     [--cache-entries 64] [--cache-ttl 60000] [--no-discovery]
                     [--allow-tunnel] [--tunnel-ports 443,80] [--no-dns]
+                    [--offline-cache FILE] [--offline-max-mb 64] [--offline]
+                    (--offline-cache keeps every GET on disk and serves it when the uplink is gone;
+                     --offline starts in cache-only mode — data plan exhausted, still browse cached pages)
                     (--allow-tunnel lets a FREEWEB station serve real TLS browsers: CONNECT-style byte streams)
   becetti daemon    [--port 46656] [--name NAME] [--peers ...] [--local-port 46657] [--site DIR] [--site-name NAME] [--no-discovery]
   becetti station   [--port 46656] [--name NAME] [--peers ...] [--proxy-port 46661] [--dns-port 46662]
@@ -197,6 +200,13 @@ export async function runGateway(args = {}) {
     allowDns: args['no-dns'] ? false : DEFAULT_GATEWAY_POLICY.allowDns,
   };
 
+  // Offline ("data plan ran out") cache: every successful GET is kept on disk
+  // and served when the uplink is gone (or immediately with --offline).
+  const offlineFlag = args.offline === true || args.offline === '1' || args.offline === 'true';
+  const offlineCacheFile = args['offline-cache'] ? String(args['offline-cache']) : path.join(dataDir, 'offline-cache.json');
+  if (offlineFlag) policy.offlineMode = true;
+  if (args['offline-max-mb'] !== undefined) policy.offlineCacheMaxBytes = Math.max(1, Number(args['offline-max-mb'])) * 1024 * 1024;
+
   const gw = new Gateway({
     identity,
     logger,
@@ -205,7 +215,9 @@ export async function runGateway(args = {}) {
     policyNote: args['policy-note'] || '',
     policy,
     options: satOptions(args),
+    offlineCacheFile: args['no-offline-cache'] ? null : offlineCacheFile,
   });
+  gw.loadOfflineCache();
   await gw.start({ host, port });
 
   const peers = parseList(args.peers);
@@ -229,6 +241,10 @@ export async function runGateway(args = {}) {
 
   if (discovery) console.log(`discovery    : on (udp multicast 239.255.66.66:${discovery.port})`);
   console.log(`cache        : ${policy.cacheMaxEntries} entries, ttl ${policy.cacheTtlMs} ms`);
+  {
+    const st = gw.offlineStats();
+    console.log(`offline cache: ${st.entries} pages (${(st.bytes / 1024).toFixed(0)} KiB) → ${st.file || 'disabled'}${st.offlineMode ? '  [OFFLINE MODE: serving cache only]' : ''}`);
+  }
 
   wireShutdown(async () => {
     if (web) await web.close();

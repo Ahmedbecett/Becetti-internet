@@ -20,6 +20,8 @@ import { sendHttpResponse } from './http-server.mjs';
 import { LRUMap } from './util.mjs';
 import { sha256 } from './crypto.mjs';
 import { GatewayTunnels } from './tunnel.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const DEFAULT_GATEWAY_POLICY = Object.freeze({
   /** If non-empty, only these hosts (and subdomains) may be fetched. */
@@ -90,7 +92,7 @@ export class Gateway {
    * @param {object} [opts.options] MeshNode options
    * @param {object} [opts.logger]
    */
-  constructor({ identity, network = null, name = 'gateway', operator = '', policyNote = '', policy = {}, options = {}, logger = null, fetchOpts = {}, dnsLookup = null }) {
+  constructor({ identity, network = null, name = 'gateway', operator = '', policyNote = '', policy = {}, options = {}, logger = null, fetchOpts = {}, dnsLookup = null, offlineCacheFile = null }) {
     this.policy = { ...DEFAULT_GATEWAY_POLICY, ...policy };
     // `fetchOpts` is a TEST seam ({ lookup, allowPrivate }). It must never be
     // set in production: the defaults enforce SSRF protection.
@@ -99,10 +101,26 @@ export class Gateway {
     this.dnsLookup = dnsLookup;
     this.operator = operator;
     this.policyNote = policyNote;
+    this.logger = logger;
     this._rate = new Map(); // nodeId -> {windowStart, count}
     this._concurrent = new Map(); // nodeId -> count
     /** GET response cache: key -> {status, headers, body(Buffer), storedAt} */
     this._cache = new LRUMap(Math.max(0, this.policy.cacheMaxEntries || 0));
+    /**
+     * Offline ("satellite") cache: LAST-KNOWN-GOOD GET responses persisted to
+     * disk, served when the uplink is down (quota exhausted / no internet).
+     * Keys are full URLs; TTL is ignored here — a cached page is always better
+     * than an error when the station has no uplink. Entries carry `savedAt` so
+     * the reply can say how old the copy is (`stale: true`, `ageMs`).
+     */
+    this.offlineCacheFile = offlineCacheFile || null;
+    this.offlineMode = policy.offlineMode === true;
+    this._offline = new Map(); // url -> {status, headers, body(Buffer), finalUrl, savedAt}
+    this.offlineMaxBytes = this.policy.offlineCacheMaxBytes ?? 64 * 1024 * 1024;
+    this._offlineBytes = 0;
+    this._offlineDirty = false;
+    this._offlineLoaded = false;
+    this._offlineSaveTimer = null;
     this.usage = {
       requests: 0,
       ok: 0,
@@ -113,6 +131,8 @@ export class Gateway {
       cacheHits: 0,
       cacheMisses: 0,
       cacheSavedBytes: 0,
+      offlineHits: 0,
+      offlineStored: 0,
       upstreamRequests: 0,
       uniqueClients: 0,
       startedAt: Date.now(),
@@ -176,6 +196,7 @@ export class Gateway {
         rateLimitPerMinute: this.policy.rateLimitPerMinute,
         cacheEnabled: this._cache.maxSize > 0,
         cacheTtlMs: this.policy.cacheTtlMs,
+        offlineCache: this.offlineStats(),
       },
       usage: this.usage,
       health: this.health,
@@ -285,6 +306,11 @@ export class Gateway {
 
   async stop() {
     this._stoppedStart = true;
+    try {
+      if (this.offlineCacheFile && this._offline.size) await this.saveOfflineCache();
+    } catch (err) {
+      this.logger?.warn?.(`offline cache save: ${err.message}`);
+    }
     if (this._probeTimer) clearInterval(this._probeTimer);
     this._probeTimer = null;
     if (this._tunnelSweepTimer) clearInterval(this._tunnelSweepTimer);
@@ -337,6 +363,83 @@ export class Gateway {
     const { startProxyServer } = await import('./http-server.mjs');
     this.httpServer = await startProxyServer({ host, port, gateway: this });
     return this.httpServer.address();
+  }
+
+  // -------------------------------------------------------------------------
+  // Offline cache ("when the data plan runs out"): store every successful GET,
+  // serve it when the uplink is down. Persisted across restarts.
+  // -------------------------------------------------------------------------
+
+  /** True while the gateway should answer from the offline cache instead of dialling. */
+  get _offlineUp() {
+    return this.offlineMode === true;
+  }
+
+  /**
+   * Enable/disable offline mode. When enabled the gateway stops dialling the
+   * internet and answers cached URLs (with `offline:true`); unknown URLs fail
+   * fast with `offline_miss`.
+   */
+  setOfflineMode(on = true) {
+    this.offlineMode = !!on;
+    return this.offlineMode;
+  }
+
+  storeOffline(url, { status, headers, body, finalUrl }) {
+    const existing = this._offline.get(url);
+    if (existing) this._offlineBytes -= existing.body.length;
+    this._offline.set(url, { status, headers, body, finalUrl, savedAt: Date.now() });
+    this._offlineBytes += body.length;
+    this.usage.offlineStored++;
+    // Evict oldest until under the budget.
+    while (this._offlineBytes > this.offlineMaxBytes && this._offline.size > 1) {
+      const oldestUrl = this._offline.keys().next().value;
+      const old = this._offline.get(oldestUrl);
+      this._offline.delete(oldestUrl);
+      this._offlineBytes -= old.body.length;
+    }
+    this._offlineDirty = true;
+
+  }
+
+  offlineStats() {
+    return { entries: this._offline.size, bytes: this._offlineBytes, maxBytes: this.offlineMaxBytes, file: this.offlineCacheFile || null, offlineMode: !!this.offlineMode };
+  }
+
+  /** Load the persisted offline cache (idempotent). */
+  loadOfflineCache() {
+    if (this._offlineLoaded) return this._offlineLoaded;
+    this._offlineLoaded = true;
+    if (!this.offlineCacheFile) return true;
+    try {
+      const raw = fs.readFileSync(this.offlineCacheFile, 'utf8');
+      const doc = JSON.parse(raw);
+      for (const [url, e] of Object.entries(doc.entries || {})) {
+        const body = Buffer.from(e.body || '', 'base64');
+        this._offline.set(url, { status: e.status || 200, headers: e.headers || {}, body, finalUrl: e.finalUrl || url, savedAt: e.savedAt || Date.now() });
+        this._offlineBytes += body.length;
+      }
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        this.logger?.warn?.(`offline cache: ${err.message}`);
+      }
+    }
+    return true;
+  }
+
+  /** Persist the offline cache atomically (tmp + rename). */
+  async saveOfflineCache() {
+    if (!this.offlineCacheFile) return;
+    const entries = {};
+    for (const [url, e] of this._offline) {
+      entries[url] = { status: e.status, headers: e.headers, finalUrl: e.finalUrl, savedAt: e.savedAt, body: e.body.toString('base64') };
+    }
+    const out = JSON.stringify({ version: 1, savedAt: Date.now(), entries });
+    fs.mkdirSync(path.dirname(this.offlineCacheFile), { recursive: true });
+    const tmp = `${this.offlineCacheFile}.tmp`;
+    fs.writeFileSync(tmp, out);
+    fs.renameSync(tmp, this.offlineCacheFile);
+    this._offlineDirty = false;
   }
 
   _rateCheck(nodeId) {
@@ -395,6 +498,33 @@ export class Gateway {
       const cacheable = method === 'GET' && this._cache.maxSize > 0 && String(p.url || '').startsWith('http');
       const maxBytesWanted = Math.min(this.policy.maxResponseBytes, p.maxBytes || this.policy.maxResponseBytes);
       const cacheKey = cacheable ? sha256(`${p.url}`).toString('hex') : null;
+      this.loadOfflineCache();
+      if (method === 'GET' && this._offlineUp && this._offline.size && typeof p.url === 'string') {
+        const hit = this._offline.get(p.url);
+        if (hit) {
+          this.usage.offlineHits++;
+          this.usage.ok++;
+          this.usage.bytesOut += hit.body.length;
+          this.usage.cacheSavedBytes += hit.body.length;
+          return {
+            status: hit.status,
+            headers: hit.headers,
+            body: hit.body.toString('base64'),
+            truncated: hit.body.length > maxBytesWanted,
+            finalUrl: hit.finalUrl || p.url,
+            redirects: 0,
+            via: this.node.nodeId,
+            offline: true,
+            stale: true,
+            ageMs: Date.now() - hit.savedAt,
+          };
+        }
+      }
+      if (this._offlineUp && method === 'GET' && typeof p.url === 'string') {
+        // Offline mode: never dial the internet; missing URL -> clear miss.
+        this.usage.cacheMisses++;
+        return fail(`offline_miss: ${p.url} is not in the offline cache (gateway is in offline/offline-cache mode)`);
+      }
       if (cacheable) {
         const hit = this._cache.get(cacheKey);
         if (hit && Date.now() - hit.storedAt < this.policy.cacheTtlMs) {
@@ -443,6 +573,9 @@ export class Gateway {
           storedAt: Date.now(),
           finalUrl: res.finalUrl,
         });
+      }
+      if (method === 'GET' && !res.truncated && res.status === 200 && typeof p.url === 'string' && res.body.length <= (this.policy.cacheMaxEntryBytes || 0)) {
+        this.storeOffline(p.url, { status: res.status, headers: res.headers, body: res.body, finalUrl: res.finalUrl });
       }
       void reply;
       return {
