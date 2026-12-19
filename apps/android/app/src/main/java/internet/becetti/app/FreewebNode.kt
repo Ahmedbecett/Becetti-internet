@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  * on-demand ROUTE_REQ, REQ/RES with gateway selection, NOTIFY and tunnels.
  */
 internal class FreewebLink(
-    val socket: MiniWebSocket,
+    val socket: FreewebTransport,
     val initiator: Boolean,
     val identity: FreewebIdentity,
     var peerNodeId: String? = null,
@@ -141,9 +141,24 @@ internal class PendingRequest(
 
 internal class FreewebNode(
     val identity: FreewebIdentity,
-    var name: String = "phone"
+    var name: String = "phone",
+    val profile: String = PROFILE_NORMAL
 ) {
     @Volatile var started = false
+
+    // ---- timers, stretched for satellite links (see docs/satellite.md) ----
+    /** Default REQ timeout. GEO: 600 ms RTT + TLS handshake needs a long budget. */
+    val requestTimeoutMs: Long = when (profile) { PROFILE_GEO -> 45_000L; PROFILE_LEO -> 25_000L; else -> 10_000L }
+    /** On-demand route discovery wait. */
+    val routeDiscoverTimeoutMs: Long = when (profile) { PROFILE_GEO -> 15_000L; PROFILE_LEO -> 6_000L; else -> 4_000L }
+    /** Route cache lifetime. */
+    val routeTtlMs: Long = when (profile) { PROFILE_GEO -> 180_000L; PROFILE_LEO -> 90_000L; else -> 60_000L }
+    /** Announce interval (metered satellite links flood less often). */
+    val announceIntervalMs: Long = when (profile) { PROFILE_GEO -> 30L; PROFILE_LEO -> 15L; else -> 10L }
+    /** Default tunnel-open timeout. */
+    val tunnelTimeoutMs: Long = when (profile) { PROFILE_GEO -> 40_000L; PROFILE_LEO -> 20_000L; else -> 12_000L }
+    /** DNS lookup timeout. */
+    val dnsTimeoutMs: Long = when (profile) { PROFILE_GEO -> 20_000L; PROFILE_LEO -> 10_000L; else -> 5_000L }
     private val scheduler: ScheduledExecutorService = Executors.newScheduledThreadPool(4) { r ->
         val t = Thread(r, "freeweb-node")
         t.isDaemon = true
@@ -161,6 +176,8 @@ internal class FreewebNode(
     private val notifyHandlers = ConcurrentHashMap<String, MutableList<(Map<String, Any?>) -> Unit>>()
     internal val tunnelHandlers = ConcurrentHashMap<String, (Map<String, Any?>) -> Unit>()
     private val gwHealth = ConcurrentHashMap<String, GwHealth>()
+    /** BNS name records learned from 'bns.name' NOTIFY packets (name -> record). */
+    val nameRecords = ConcurrentHashMap<String, Map<String, Any?>>()
 
     private var announceSeq = 0L
     private val floodGate = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
@@ -178,7 +195,7 @@ internal class FreewebNode(
         if (started) return
         started = true
         scheduler.scheduleWithFixedDelay({ runCatching { pruneTick() } }, 5, 5, TimeUnit.SECONDS)
-        scheduler.scheduleWithFixedDelay({ runCatching { originateAnnounce() } }, 1, 10, TimeUnit.SECONDS)
+        scheduler.scheduleWithFixedDelay({ runCatching { originateAnnounce() } }, 1, announceIntervalMs, TimeUnit.SECONDS)
     }
 
     fun stop() {
@@ -201,13 +218,17 @@ internal class FreewebNode(
     // Links
     // -----------------------------------------------------------------------
 
-    /** Dial a station/peer at host:port (WebSocket + Noise XX). */
-    fun dial(host: String, port: Int, onReady: ((String) -> Unit)? = null, onError: ((Throwable) -> Unit)? = null) {
+    /**
+     * Dial a station/peer at host:port.
+     * `kind` = "ws" (ordinary stations/relays) or "line" (satellite hub's
+     * length-prefixed line port — satellite modems / VSAT bridges).
+     */
+    fun dial(host: String, port: Int, kind: String = FunpTransportKind.WS, onReady: ((String) -> Unit)? = null, onError: ((Throwable) -> Unit)? = null) {
         Thread({
             try {
-                val ws = MiniWebSocket.connect(host, port)
+                val ws: FreewebTransport = if (kind == FunpTransportKind.LINE) LineTransport.connect(host, port) else MiniWebSocket.connect(host, port)
                 val link = FreewebLink(ws, true, identity)
-                ws.setListener(object : MiniWebSocket.Listener {
+                ws.setListener(object : FreewebTransport.Listener {
                     override fun onOpen() {
                         link.onOpen()
                     }
@@ -531,7 +552,7 @@ internal class FreewebNode(
     private fun installRoute(dst: String, path: List<String>, via: String) {
         if (path.isEmpty() || path.last() != dst) return
         val clean = path.filterIndexed { i, x -> i == 0 || x != path[i - 1] }
-        routes[dst] = CachedRoute(clean, System.currentTimeMillis() + 60_000)
+        routes[dst] = CachedRoute(clean, System.currentTimeMillis() + routeTtlMs)
     }
 
     private fun pathUsable(path: List<String>): Boolean {
@@ -557,7 +578,7 @@ internal class FreewebNode(
             return onPath(topo)
         }
         routes.remove(dst)
-        discoverRoute(dst, 4000) { found ->
+        discoverRoute(dst, routeDiscoverTimeoutMs) { found ->
             if (found != null && found.isNotEmpty()) onPath(found) else onFail("no route to ${dst.take(12)}")
         }
     }
@@ -598,7 +619,7 @@ internal class FreewebNode(
     // REQ / RES
     // -----------------------------------------------------------------------
 
-    fun request(dst: String, service: String, payload: Any?, timeoutMs: Long = 10000, onOk: (Any?) -> Unit, onErr: (String) -> Unit) {
+    fun request(dst: String, service: String, payload: Any?, timeoutMs: Long = requestTimeoutMs, onOk: (Any?) -> Unit, onErr: (String) -> Unit) {
         val reqId = PacketCodec.randomId()
         val entry = PendingRequest(reqId, dst, service, onOk, onErr)
         val task = object : java.util.TimerTask() {
@@ -679,6 +700,10 @@ internal class FreewebNode(
 
         if (service == "ping") {
             sendResponse(true, mapOf("pong" to true, "nodeId" to identity.nodeId, "name" to name, "time" to System.currentTimeMillis(), "echo" to payload))
+            return
+        }
+        if (service == "names.list") {
+            sendResponse(true, mapOf("records" to nameRecords.values.toList()))
             return
         }
         if (service == "identify") {
@@ -776,6 +801,17 @@ internal class FreewebNode(
         val body = packet["body"].asObj()
         val topic = body["topic"].asStr()
         val payload = body["payload"]
+        if (topic == "bns.name" && payload is Map<*, *>) {
+            val rec = payload.asObj()
+            // The packet's origin must be the record's owner (same rule as engine.mjs).
+            if (rec["nodeId"] == packet["src"]) {
+                val name = rec["name"].asStr().lowercase()
+                if (name.isNotEmpty()) {
+                    val existing = nameRecords[name]
+                    if (existing == null || rec["seq"].asNum() >= existing["seq"].asNum()) nameRecords[name] = rec
+                }
+            }
+        }
         if (topic == "tunnel" && payload is Map<*, *>) {
             val msg = payload.asObj()
             val id = msg["id"].asStr()
@@ -805,7 +841,7 @@ internal class FreewebNode(
     fun gwHealthMap(): Map<String, GwHealth> = gwHealth
 
     /** Open a CONNECT-style TCP tunnel to host:port via the best gateway. */
-    fun openTunnel(host: String, port: Int, opts: TunnelOpts = TunnelOpts(), onOpen: (FreewebTunnel) -> Unit, onErr: (String) -> Unit) {
+    fun openTunnel(host: String, port: Int, opts: TunnelOpts = TunnelOpts(timeoutMs = tunnelTimeoutMs), onOpen: (FreewebTunnel) -> Unit, onErr: (String) -> Unit) {
         val candidates = if (opts.gatewayNodeId != null) listOf(opts.gatewayNodeId) else gatewayDescriptions().map { it.nodeId }
         if (candidates.isEmpty()) return onErr("no gateway available in the mesh")
         val errors = ArrayList<String>()
@@ -857,7 +893,7 @@ internal class FreewebNode(
     }
 
     /** DNS lookup via any gateway's `gateway.dns` service (with failover). */
-    fun resolveDns(name: String, type: String = "A", timeoutMs: Long = 5000, onOk: (Map<String, Any?>) -> Unit, onErr: (String) -> Unit) {
+    fun resolveDns(name: String, type: String = "A", timeoutMs: Long = dnsTimeoutMs, onOk: (Map<String, Any?>) -> Unit, onErr: (String) -> Unit) {
         val candidates = gatewayDescriptions().map { it.nodeId }
         if (candidates.isEmpty()) return onErr("no gateway available in the mesh")
         val errors = ArrayList<String>()
@@ -877,6 +913,99 @@ internal class FreewebNode(
     /** Send a tunnel NOTIFY (used by FreewebTunnel). */
     internal fun sendTunnelNotify(gatewayId: String, payload: Map<String, Any?>) {
         notify(gatewayId, "tunnel", payload) { ok -> if (!ok) System.err.println("tunnel notify failed") }
+    }
+
+    /**
+     * Fetch an http(s) URL through the best gateway (`gateway.http`), with
+     * gateway failover — the in-app equivalent of engine.fetchUrl(). Works
+     * with no external daemon: the phone's own embedded FUNP node does it.
+     */
+    fun fetchHttp(url: String, timeoutMs: Long = requestTimeoutMs, onOk: (status: Int, contentType: String, bytes: ByteArray, via: String, elapsedMs: Long) -> Unit, onErr: (String) -> Unit) {
+        val candidates = gatewayDescriptions().map { it.nodeId }
+        if (candidates.isEmpty()) return onErr("لا توجد بوابة متاحة في الشبكة (no gateway available in the mesh)")
+        val errors = ArrayList<String>()
+        val startedAt = System.currentTimeMillis()
+        val payload = linkedMapOf<String, Any?>(
+            "url" to url, "method" to "GET", "headers" to emptyMap<String, String>(),
+            "body" to null, "maxBytes" to 2 * 1024 * 1024
+        )
+
+        fun tryNext(index: Int) {
+            if (index >= candidates.size || index >= 8) return onErr("كل البوابات فشلت: ${errors.joinToString("; ")}")
+            val gw = candidates[index]
+            val h = gwHealth.getOrPut(gw) { GwHealth() }
+            h.inflight++
+            request(gw, "gateway.http", payload, timeoutMs,
+                onOk = { res ->
+                    h.inflight = maxOf(0, h.inflight - 1)
+                    val obj = res.asObj()
+                    val bodyB64 = obj["body"].asStr()
+                    val body = try { if (bodyB64.isEmpty()) ByteArray(0) else B64u.dec(bodyB64) } catch (e: Exception) { ByteArray(0) }
+                    h.lastOkAt = System.currentTimeMillis()
+                    h.failures = 0
+                    h.latencyMs = (System.currentTimeMillis() - startedAt).toDouble()
+                    val headers = obj["headers"].asObj()
+                    var ct = "application/octet-stream"
+                    for ((k, v) in headers) if (k.equals("content-type", ignoreCase = true)) ct = v.toString()
+                    onOk(obj["status"].asNum().toInt(), ct, body, gw, System.currentTimeMillis() - startedAt)
+                },
+                onErr = { err ->
+                    h.inflight = maxOf(0, h.inflight - 1)
+                    errors.add("${gw.take(8)}: $err")
+                    val isPolicy = Regex("blocked_|host_not_allowed|bad_url|bad_scheme|blocked_port|method_not_allowed").containsMatchIn(err)
+                    if (!isPolicy) {
+                        h.failures++
+                        h.lastFailureAt = System.currentTimeMillis()
+                    }
+                    tryNext(index + 1)
+                })
+        }
+        tryNext(0)
+    }
+
+    /**
+     * Becetti Web page fetch through the mesh (`web.get` on a node hosting the
+     * site). Runs entirely inside the app with no external daemon.
+     */
+    fun webGet(nodeId: String, site: String, path: String, timeoutMs: Long = requestTimeoutMs, onOk: (Int, String, ByteArray) -> Unit, onErr: (String) -> Unit) {
+        request(nodeId, "web.get", linkedMapOf("site" to site, "path" to path), timeoutMs,
+            onOk = { res ->
+                val obj = res.asObj()
+                val bodyB64 = obj["body"].asStr()
+                val body = try { if (bodyB64.isEmpty()) ByteArray(0) else B64u.dec(bodyB64) } catch (e: Exception) { ByteArray(0) }
+                onOk(obj["status"].asNum().toInt(), obj["contentType"].asStr().ifEmpty { "application/octet-stream" }, body)
+            },
+            onErr = { err -> onErr(err) })
+    }
+
+    /** Resolve a BNS name ("alice.becetti") -> record, after asking peers if unknown. */
+    fun resolveName(name: String, timeoutMs: Long = dnsTimeoutMs, onOk: (Map<String, Any?>?) -> Unit) {
+        val canonical = if (name.contains('.')) name.lowercase() else "$name.becetti"
+        val local = nameRecords[canonical]
+        if (local != null) return onOk(local)
+        // Ask direct neighbours for their name view (best effort, then answer).
+        val peers = links.keys.toList()
+        if (peers.isEmpty()) return onOk(null)
+        val latch = java.util.concurrent.atomic.AtomicInteger(peers.size)
+        for (peer in peers) {
+            request(peer, "names.list", null, timeoutMs, onOk = { res ->
+                val recs = res.asObj()["records"].asList()
+                for (r in recs) {
+                    val rec = r.asObj()
+                    val n = rec["name"].asStr().lowercase()
+                    if (n.isNotEmpty()) nameRecords.putIfAbsent(n, rec)
+                }
+                if (latch.decrementAndGet() == 0) onOk(nameRecords[canonical])
+            }, onErr = {
+                if (latch.decrementAndGet() == 0) onOk(nameRecords[canonical])
+            })
+        }
+    }
+
+    companion object {
+        const val PROFILE_NORMAL = "normal"
+        const val PROFILE_GEO = "geo"
+        const val PROFILE_LEO = "leo"
     }
 }
 

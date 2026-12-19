@@ -44,6 +44,10 @@ class MainActivity : Activity() {
     private lateinit var nodePeerInput: EditText
 
     private var mode = "user"
+    private var satProfile = FreewebNode.PROFILE_NORMAL
+    private var transportKind = FunpTransportKind.WS
+    private lateinit var satButton: Button
+    private lateinit var transportButton: Button
     private var scanner: StationScanner? = null
     private var node: FreewebNode? = null
     private var nodeIdentity: FreewebIdentity? = null
@@ -70,6 +74,26 @@ class MainActivity : Activity() {
         nodeInfo = findViewById(R.id.nodeInfo)
         nodePeerInput = findViewById(R.id.nodePeerInput)
         apiInput.setText(settings.apiBase)
+
+        // ---- link options: satellite profile + transport ----
+        satButton = findViewById(R.id.satButton)
+        transportButton = findViewById(R.id.transportButton)
+        satButton.setOnClickListener {
+            satProfile = when (satProfile) {
+                FreewebNode.PROFILE_NORMAL -> FreewebNode.PROFILE_GEO
+                FreewebNode.PROFILE_GEO -> FreewebNode.PROFILE_LEO
+                else -> FreewebNode.PROFILE_NORMAL
+            }
+            satButton.text = when (satProfile) {
+                FreewebNode.PROFILE_GEO -> "قمر صناعي: GEO ‏(600ms)"
+                FreewebNode.PROFILE_LEO -> "قمر صناعي: LEO ‏(40ms)"
+                else -> "قمر صناعي: عادي"
+            }
+        }
+        transportButton.setOnClickListener {
+            transportKind = if (transportKind == FunpTransportKind.WS) FunpTransportKind.LINE else FunpTransportKind.WS
+            transportButton.text = if (transportKind == FunpTransportKind.LINE) "الوصلة: Line (قمر)" else "الوصلة: WebSocket"
+        }
 
         // ---- mode switch ----
         findViewById<Button>(R.id.modeUserButton).setOnClickListener { setMode("user") }
@@ -226,6 +250,8 @@ class MainActivity : Activity() {
         start.putExtra(BecettiVpnService.EXTRA_STATION_PORT, st.port)
         start.putExtra(BecettiVpnService.EXTRA_NAME, "freeweb-phone")
         start.putExtra(BecettiVpnService.EXTRA_ROLE, BecettiVpnService.ROLE_USER)
+        start.putExtra(BecettiVpnService.EXTRA_PROFILE, satProfile)
+        start.putExtra(BecettiVpnService.EXTRA_TRANSPORT, transportKind)
         if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(start) else startService(start)
         vpnStatus.text = "جارٍ تشغيل VPN والاتصال بالمحطة ${st.host}:${st.port}…"
         vpnStatus.setTextColor(0xFFFCD34D.toInt())
@@ -247,13 +273,20 @@ class MainActivity : Activity() {
 
     private fun startNodeMode() {
         if (node != null) {
-            nodeStatus.text = "العقدة تعمل بالفعل — أضف peer للاتصال"
+            // Second press = stop the node (and release it from the in-app browser).
+            val n = node
+            node = null
+            if (BecettiVpnService.currentNode === n) BecettiVpnService.currentNode = null
+            Bg.run({ runCatching { n?.stop() } }) {
+                nodeStatus.text = "توقفت العقدة"
+                nodeStatus.setTextColor(0xFFFCD34D.toInt())
+            }
             return
         }
         nodeStatus.text = "جارٍ تشغيل العقدة…"
         Bg.run({
             val id = nodeIdentity ?: IdentityStore.loadOrCreate(this)
-            val n = FreewebNode(id, "phone-node")
+            val n = FreewebNode(id, "phone-node", satProfile)
             n.start()
             n.onEvent = { ev, data ->
                 runOnUiThread {
@@ -264,6 +297,7 @@ class MainActivity : Activity() {
             n
         }) { n ->
             node = n
+            BecettiVpnService.currentNode = n
             nodeIdentity = null
             nodeStatus.text = "العقدة تعمل — nodeId: ${n.identity.nodeId.take(16)}…"
             nodeStatus.setTextColor(0xFF22C55E.toInt())
@@ -276,11 +310,12 @@ class MainActivity : Activity() {
             Toast.makeText(this, "شغّل العقدة أولاً", Toast.LENGTH_SHORT).show()
             return
         }
-        nodeStatus.text = "جارٍ الاتصال بـ $host:$port…"
-        n.dial(host, port, onReady = { peerId ->
+        nodeStatus.text = "جارٍ الاتصال بـ $host:$port ($transportKind)…"
+        n.dial(host, port, transportKind, onReady = { peerId ->
             runOnUiThread {
                 nodeStatus.text = "متصل بـ ${peerId.take(8)} — روابط: ${n.links.size}"
                 nodeStatus.setTextColor(0xFF22C55E.toInt())
+                BecettiVpnService.currentNode = n
             }
         }, onError = { err ->
             runOnUiThread {

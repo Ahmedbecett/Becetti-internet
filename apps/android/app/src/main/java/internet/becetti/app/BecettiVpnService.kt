@@ -41,6 +41,8 @@ class BecettiVpnService : VpnService() {
         const val EXTRA_NAME = "name"
         const val EXTRA_PROXY_PORT = "proxy_port"
         const val EXTRA_ROLE = "role"
+        const val EXTRA_PROFILE = "profile"
+        const val EXTRA_TRANSPORT = "transport"
         const val ROLE_USER = "user"
         const val ROLE_NODE = "node"
         const val NOTIF_ID = 46656
@@ -59,6 +61,10 @@ class BecettiVpnService : VpnService() {
         @Volatile var tunnelCount = 0
         @Volatile var bytesUp = 0L
         @Volatile var bytesDown = 0L
+        /** The running node, so the in-app browser can reuse it without a second link. */
+        @Volatile internal var currentNode: FreewebNode? = null
+        @Volatile var transportKind = FunpTransportKind.WS
+        @Volatile var profileName = FreewebNode.PROFILE_NORMAL
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -83,22 +89,27 @@ class BecettiVpnService : VpnService() {
                 val port = intent.getIntExtra(EXTRA_STATION_PORT, 46656)
                 val name = intent.getStringExtra(EXTRA_NAME) ?: "freeweb-phone"
                 val role = intent.getStringExtra(EXTRA_ROLE) ?: ROLE_USER
+                val profile = intent.getStringExtra(EXTRA_PROFILE) ?: FreewebNode.PROFILE_NORMAL
+                val transport = intent.getStringExtra(EXTRA_TRANSPORT) ?: FunpTransportKind.WS
+                transportKind = transport
+                profileName = profile
                 startForeground(NOTIF_ID, buildNotification("FREEWEB VPN", "جارٍ الاتصال بالمحطة $host:$port…"))
-                Thread({ startVpn(host, port, name, role) }, "freeweb-vpn-start").start()
+                Thread({ startVpn(host, port, name, role, profile, transport) }, "freeweb-vpn-start").start()
                 return START_STICKY
             }
         }
         return START_STICKY
     }
 
-    private fun startVpn(host: String, port: Int, name: String, role: String) {
+    private fun startVpn(host: String, port: Int, name: String, role: String, profile: String = FreewebNode.PROFILE_NORMAL, transport: String = FunpTransportKind.WS) {
         try {
             stopped = false
             lastError = null
             statusLine = "جارٍ الاتصال بالمحطة…"
             val identity = IdentityStore.loadOrCreate(this)
-            val n = FreewebNode(identity, name)
+            val n = FreewebNode(identity, name, profile)
             node = n
+            currentNode = n
             n.start()
 
             // 1) Local HTTP CONNECT proxy (loops back through the mesh tunnels).
@@ -130,10 +141,11 @@ class BecettiVpnService : VpnService() {
             val fd = builder.establish() ?: throw IllegalStateException("VPN permission not granted or TUN unavailable")
             tun = fd
 
-            // 3) Link the mesh node to the station.
-            n.dial(host, port, onReady = { peerId ->
+            // 3) Link the mesh node to the station (WebSocket, or the line
+            //    protocol for a satellite hub / modem bridge).
+            n.dial(host, port, transport, onReady = { peerId ->
                 vpnNodeId = identity.nodeId
-                statusLine = "متصل بالمحطة ${peerId.take(8)}… (${role})"
+                statusLine = "متصل بالمحطة ${peerId.take(8)}… (${role}${if (profile != FreewebNode.PROFILE_NORMAL) ", $profile" else ""})"
                 notifyStatus("FREEWEB VPN", "متصل بالمحطة ${peerId.take(8)} — ابحث عن البوابات")
             }, onError = { err ->
                 lastError = err.message
@@ -184,7 +196,7 @@ class BecettiVpnService : VpnService() {
                         val nodeRef = node ?: continue
                         val qname = parsed.name
                         val qtype = if (parsed.qtype == 28) "AAAA" else "A"
-                        nodeRef.resolveDns(qname, qtype, 4000, onOk = { res ->
+                        nodeRef.resolveDns(qname, qtype, onOk = { res ->
                             dnsCount++
                             val resp = buildDnsResponse(parsed, res)
                             if (resp != null) {
@@ -352,11 +364,13 @@ class BecettiVpnService : VpnService() {
         } catch (e: Throwable) {
         }
         proxy = null
+        val n0 = node
         try {
             node?.stop()
         } catch (e: Throwable) {
         }
         node = null
+        if (currentNode === n0) currentNode = null
         try {
             tun?.close()
         } catch (e: Throwable) {
@@ -492,7 +506,7 @@ internal class FreewebProxyServer(private val node: FreewebNode, private val por
                 initial = newHead.toByteArray(Charsets.ISO_8859_1)
             }
 
-            val tunnel = openTunnelSync(host, hostPort, 12000)
+            val tunnel = openTunnelSync(host, hostPort, maxOf(12000L, node.tunnelTimeoutMs))
             if (tunnel == null) {
                 output.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 output.flush()

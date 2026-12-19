@@ -14,6 +14,12 @@
  *   5. `gateway.http` from the Kotlin node returns a real HTTP response.
  *   6. A CONNECT-style tunnel opened by the Kotlin node carries bytes to a
  *      local echo server through the gateway and back.
+ *   7. The embedded node's own `fetchHttp` (gateway.http with failover) and its
+ *      in-app BNS registry (`names.list` + `bns.name` NOTIFY) work with no
+ *      external daemon.
+ *   8. A second Kotlin node dials a **satellite hub** (`HubNetwork`: line
+ *      protocol listener + WebSocket listener) over the line protocol with the
+ *      GEO profile, discovers the gateway behind the hub and fetches HTTP.
  *
  * Loopback only (no public internet in the sandbox), but the protocol bytes
  * are the real thing: Node core <-> Kotlin engine. No mocks in the wire path.
@@ -21,6 +27,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -29,6 +36,9 @@ import fs from 'node:fs';
 import { Identity } from '../src/identity.mjs';
 import { MeshNode } from '../src/engine.mjs';
 import { Gateway } from '../src/gateway.mjs';
+import { HubNetwork, satProfile } from '../src/satellite.mjs';
+import { SiteHost } from '../src/webhost.mjs';
+import { createNameRecord } from '../src/names.mjs';
 import { waitFor, quietLogger } from './helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -63,7 +73,7 @@ function buildBridge() {
   if (!fs.existsSync(kotlinc) || !stdlib) return null;
   const marker = path.join(bridgeJarDir, '.built');
   const sources = [
-    'FreewebCrypto.kt', 'FreewebJson.kt', 'FreewebNoise.kt', 'FreewebPacket.kt', 'FreewebWs.kt', 'FreewebNode.kt',
+    'FreewebCrypto.kt', 'FreewebJson.kt', 'FreewebNoise.kt', 'FreewebPacket.kt', 'FreewebWs.kt', 'FreewebLine.kt', 'FreewebNode.kt',
   ].map((f) => path.join(androidDir, 'app/src/main/java/internet/becetti/app', f));
   const bridge = path.join(androidDir, 'test/FreewebBridge.kt');
   const newest = Math.max(...[...sources, bridge].map((f) => fs.statSync(f).mtimeMs));
@@ -278,6 +288,70 @@ test('kotlin engine <-> node core: noise link, announce, gateway discovery, dns,
     // CONNECT-style tunnel: bytes echo through the gateway to the real echo server.
     const tunnelOut = await bridge.cmd('TUNNEL_', `tunnel 127.0.0.1 ${echo.port} interop-echo-payload`, 15000);
     assert.equal(tunnelOut, 'TUNNEL_OK interop-echo-payload', 'bytes round-tripped through a mesh tunnel opened by the Kotlin node');
+
+    // 7a) Embedded node's own gateway.http fetch with failover (no daemon).
+    const fh = await bridge.cmd('FETCH_', `fetchhttp http://127.0.0.1:${httpSrv.port}/own`, 15000);
+    assert.match(fh, /^FETCH_OK 200 hello-from-local-http$/, `embedded fetchHttp returned the real HTTP body (${fh})`);
+
+    // 7b) BNS: a Node-side publisher signs a name record and floods it; the
+    //     Kotlin node must accept it into its in-app registry (bns.name NOTIFY).
+    const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'becetti-kweb-'));
+    fs.writeFileSync(path.join(siteDir, 'index.html'), '<h1>kotlin web page</h1>');
+    const webHost = new MeshNode({ identity: Identity.fromSeed(Buffer.alloc(32, 0x78), 'interop-web'), name: 'interop-web', options: FAST, logger: quietLogger() });
+    const siteHost = new SiteHost({ node: webHost, sites: { alice: { root: siteDir, title: 'alice' } } });
+    await webHost.start({ host: '127.0.0.1', port: 0 });
+    webHost.addPeer(`127.0.0.1:${relay.listeningPort}`, { autoReconnect: false });
+    await waitFor(() => webHost.links.size >= 1, { timeoutMs: 5000, label: 'web host linked' });
+    await waitFor(() => relay.status().links.length >= 2, { timeoutMs: 5000, label: 'relay sees web host' });
+    const rec = createNameRecord(webHost.identity, { name: 'alice.becetti', site: 'alice', services: ['web'] });
+    await webHost.publishName(rec);
+    await waitFor(async () => {
+      const out = await bridge.cmd('NAMES ', 'names', 6000);
+      return out.includes('alice.becetti=alice');
+    }, { timeoutMs: 15000, label: 'kotlin node learns the BNS record' });
+    // Now the embedded node resolves the name locally and BNS-fetches the page.
+    const resolveOut = await bridge.cmd('RESOLVE_', 'resolve alice.becetti', 8000);
+    assert.match(resolveOut, /^RESOLVE_OK [A-Za-z0-9_-]{43} alice$/, `embedded node resolved the BNS name (${resolveOut})`);
+    const webOut = await bridge.cmd('WEB_', 'web alice.becetti /', 12000);
+    assert.equal(webOut, 'WEB_OK 200 <h1>kotlin web page</h1>', 'embedded node fetched a Becetti Web page over the mesh (web.get)');
+    siteHost.close();
+    await webHost.stop();
+
+    // 8) Satellite hub: a Kotlin node dials the hub over the LINE protocol
+    //    (length-prefixed TCP) with the GEO profile, and fetches via the gateway
+    //    that sits behind the hub over an ordinary WebSocket link.
+    const hubNet = new HubNetwork({ wsPort: 0, logger: quietLogger() });
+    const hub = new MeshNode({
+      identity: Identity.fromSeed(Buffer.alloc(32, 0x79), 'interop-sathub'),
+      name: 'interop-sathub',
+      network: hubNet,
+      options: { ...satProfile('leo'), ...FAST, announceIntervalMs: 3000, pingIntervalMs: 1500, requestTimeoutMs: 5000 },
+      logger: quietLogger(),
+    });
+    await hub.start({ host: '127.0.0.1', port: 0 });
+    hub.addPeer(`127.0.0.1:${gw.port}`, { autoReconnect: false });
+    await waitFor(() => hub.links.size >= 1, { timeoutMs: 5000, label: 'hub->gateway' });
+    const satProc = spawn(java, ['-cp', `${bridgeJarDir}:${stdlib}`, bridgeMain, `127.0.0.1:${hub.listeningPort}`, 'kotlin-sat', 'geo', 'line'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const satBridge = new Bridge(satProc, java, stdlib);
+    try {
+      const ready = await satBridge.waitLine((l) => l.startsWith('READY ') || l.startsWith('DIAL_ERR'), 15000, 'SAT READY');
+      assert.ok(ready.startsWith('READY '), `kotlin node failed to dial the satellite hub over the line protocol: ${ready}`);
+      const satId = ready.split(' ')[1];
+      await waitFor(() => hub.status().links.some((l) => l.nodeId === satId), { timeoutMs: 6000, label: 'hub sees kotlin (line protocol) link' });
+      await waitFor(async () => {
+        const out = await satBridge.cmd('GATEWAYS ', 'gateways', 6000);
+        return /GATEWAYS [1-9]/.test(out);
+      }, { timeoutMs: 20000, label: 'kotlin over line discovers the gateway behind the hub' });
+      const satFetch = await satBridge.cmd('FETCH_', `fetchhttp http://127.0.0.1:${httpSrv.port}/sat`, 20000);
+      assert.match(satFetch, /^FETCH_OK 200 hello-from-local-http$/, `satellite-path fetch through hub->gateway (${satFetch})`);
+      const satDns = await satBridge.cmd('DNS_', 'dns interop.test', 15000);
+      assert.equal(satDns, 'DNS_OK 127.0.0.1', 'gateway.dns over the satellite line path');
+    } finally {
+      satBridge.close();
+    }
+    await hub.stop();
   } catch (err) {
     failed = true;
     throw err;

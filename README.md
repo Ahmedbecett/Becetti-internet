@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>75 tests passing</code> · <code>R&amp;D prototype</code>
+  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>78 tests passing</code> · <code>R&amp;D prototype</code>
 </p>
 
 ---
@@ -54,6 +54,25 @@
 
 > ⚠️ **حدود معلنة (بصراحة):** اختبارات الأنفاق/DNS/المحطة/تبادل Kotlin هي **على الحلقة المحلية فقط** (شهادات TLS موقّعة ذاتياً، خوادم صدى/HTTP محلية، بذرة DNS للاختبار) — لا إنترنت عام من بيئة البناء، ولا هاتف حقيقي، ولا Raspberry Pi حقيقي، ولا نقطة وصول Wi-Fi حقيقية. اختبار الميدان الحقيقي (هاتف بلا رصيد + محطة Pi + بوابة حقيقية) يجب أن يجريه المستخدم على شبكته. APK v0.4 لم يُثبَّت/يُشغَّل على جهاز بعد، وموقّع بمفتاح تصحيح (debug).
 
+### v0.5: أقمار صناعية + متصفح مدمج بلا daemon + مصفوفة تحقق شاملة
+
+أُضيف في هذه النسخة:
+
+| القدرة | الحالة | كيف تعمل |
+|---|---|---|
+| **نقل الأقمار الصناعية (`satellite.mjs`)** | ✅ منفّذ ومختبَر (محاكى) | ملفّان للمهلات: `geo` (~600 ms RTT، طلب 45 s، مصافحة 25 s، إعلان كل 30 s لتوفير الباقة) و`leo` (~40 ms). **`LineNetwork`**: إطار بطول 4 بايت فوق TCP (بلا HTTP Upgrade ولا masking — ما يعرضه جسر مودم VSAT/Iridium). **`HubNetwork`**: يستمع Line + WebSocket معاً. |
+| **`becetti sat-relay` + `--sat geo\|leo`** | ✅ منفّذ ومختبَر | مركز أقمار: Line للقمر، WebSocket للمحطات المحلية، وWebSocket للخارج نحو البوابات. `--sat` متاح على `node`/`gateway`/`station`/`relay`/`sat-relay`، وعلى المحطة يرفع مهلة النفق إلى 40 s. |
+| **اختبار GEO حقيقي التأخير** | ✅ `satellite.test.mjs` | خط TCP يُدخل **300 ms لكل اتجاه = 600 ms RTT**: عميل بملف geo ← مركز أقمار ← بوابة: اكتشاف، DNS، HTTP، ونفق CONNECT — كلها تنجح، والـ RTT المقيس ≥ 500 ms. |
+| **الهاتف: زرّ «قمر صناعي» + «الوصلة: Line»** | ✅ في APK v0.5 + 🟡 لم يُجرَّب على هاتف | `FreewebLine.kt` (`LineTransport`) + مهلات GEO/LEO داخل `FreewebNode` + `EXTRA_PROFILE`/`EXTRA_TRANSPORT` لخدمة الـ VPN. |
+| **متصفح التطبيق بلا daemon خارجي** | ✅ في APK + 🟡 لم يُجرَّب على جهاز | `BrowserActivity` يجلب من **العقدة المدمجة**: `fetchHttp` (gateway.http مع تبديل بوابات) و`webGet` + سجل BNS داخل التطبيق (`names.list` + `bns.name`). مُختبَر تبادلياً مع نواة Node (اختبار #7a/#7b/#8 في `kotlin-interop.test.mjs`). |
+| **APK v0.5** | ✅ مبني | `apps/android/Becetti-Internet.apk` — 232 485 بايت، versionCode 5 / 0.5.0، R8، v2-signed (debug)، minSdk 24 / target 34. |
+| **مصفوفة تحقق شاملة** | ✅ `docs/verification.md` | جدول لكل ميزة في المستودع: ما أثبتها، بأي اختبار، وحالتها (✅ / 🟡). |
+| **تصميم الأقمار (اقتراح)** | 📄 `docs/satellite.md` | النموذج المصرّح به، الخيارات الثلاثة (VSAT GEO / LEO / DVB-S2 بث للأسفل)، العتاد الدنيا، المخاطر التنظيمية، وخطة تنفيذ الخيار C. |
+
+> ⚠️ حدود v0.5 المعلنة: لا قمر ولا مودم أقمار (GEO محاكى بتأخير 300 ms لكل اتجاه)، ولا
+> هاتف/Pi/AP حقيقي، ولا DVB-S2 منفَّذ (تصميم فقط). APK v0.5 لم يُثبَّت بعد. انظر
+> `docs/verification.md` §5 لقائمة صريحة بكل ما لم يُتحقق منه.
+
 ### وما لا يفعله المشروع (بصراحة تامة)
 
 | ❌ ليس صحيحاً | الحقيقة |
@@ -69,14 +88,16 @@
 
 | المكوّن | الحالة | ملاحظات |
 |---|---|---|
-| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (75 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF, BNS, Becetti Web, LAN discovery, rendezvous/relay, cache, multi-gateway, **أنفاق TCP (CONNECT-style)، DNS عبر الشبكة، `gateway.dns`/`gateway.tunnel.open`** |
+| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (78 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF, BNS, Becetti Web, LAN discovery, rendezvous/relay, cache, multi-gateway, **أنفاق TCP (CONNECT-style)، DNS عبر الشبكة، `gateway.dns`/`gateway.tunnel.open`** |
 | CLI (`packages/cli`) | ✅ **يعمل** | `node`, `gateway`, `daemon`, **`station`** (بروكسي CONNECT + وكيل SNI شفّاف + SOCKS5 + DNS)، `relay`, `names`, `info` |
 | API محلي + SSE + Web UI (`apps/web`) | ✅ **يعمل** | لوحة الشبكة، متصفح عبر البوابة + أسماء BNS، **«البوابات»** (صحة/تحميل/فحص/قياس/اختيار)، «شبكتنا» (أسماء/استضافة/اكتشاف)، إدارة العقد |
 | **توزيع البوابات + التحويل عند التعطل** | ✅ **منفّذ ومختبَر** | اختيار حسب الصحة/التحميل/الكلفة، فحص RTT حقيقي، إسقاط سريع للبوابة الميتة، **تحويل مقيس 16–21 ms** (`tools/pilot.mjs`) |
 | تطبيق سطح المكتب (`apps/desktop`) | 🟡 كود Electron جاهز | لم يُشغَّل هنا (لا شاشة في بيئة البناء) — شغّله على جهازك: `npm run start:no-sandbox -w @becetti/desktop` |
-| تطبيق أندرويد (`apps/android`) | ✅ **APK v0.4 مبني وموقّع** (`apps/android/Becetti-Internet.apk`, ~212 KB) + 🟡 لم يُشغَّل على هاتف | `./build-apk.sh` بلا Gradle/SDK (kotlinc + aapt2 + R8 + apksigner). v0.4.0، `internet.becetti.app`، 23/23 اختبار أسماء على JVM. **محرك FUNP أصلي بالكوتلن داخل التطبيق** (مختبَر تبادلياً ضد نواة Node) + VPN وضع المستخدم + اكتشاف المحطات + وضع العقدة |
+| تطبيق أندرويد (`apps/android`) | ✅ **APK v0.5 مبني وموقّع** (`apps/android/Becetti-Internet.apk`, 232 485 B) + 🟡 لم يُشغَّل على هاتف | `./build-apk.sh` بلا Gradle/SDK (kotlinc + aapt2 + R8 + apksigner). 0.5.0، `internet.becetti.app`، 23/23 اختبار أسماء على JVM. محرك FUNP أصلي بالكوتلن + **نقل Line للأقمار** + `fetchHttp`/`webGet`/BNS مدمج + VPN + اكتشاف المحطات + وضع العقدة + زرّا «قمر صناعي» و«الوصلة» |
 | Docker (`deploy/`) | 🟡 ملفات جاهزة | لم تُبنَ هنا (لا Docker في البيئة) |
-| محطة FREEWEB (`deploy/station/`) | ✅ سكربت تثبيت جاهز + 🟡 لم يُشغَّل على Pi حقيقي | `setup.sh`: hostapd + dnsmasq + nftables redirect + systemd + `becetti station`؛ يدعم `--dry-run` |
+| محطة FREEWEB (`deploy/station/`) | ✅ سكربت تثبيت جاهز + 🟡 لم يُشغَّل على Pi حقيقي | `setup.sh`: hostapd + dnsmasq + nftables redirect + systemd + `becetti station`؛ يدعم `--dry-run`. `--sat geo\|leo` لوصلة قمرية |
+| **أقمار صناعية (`satellite.mjs`, `sat-relay`)** | ✅ منفّذ ومختبَر بمحاكاة تأخير GEO (600 ms) + 🟡 بلا مودم/قمر حقيقي | `docs/satellite.md` |
+| **مصفوفة التحقق** | ✅ `docs/verification.md` | حالة كل ميزة بالدليل |
 | قياسات (`tools/benchmark.mjs`) | ✅ **أرقام حقيقية** | انظر `docs/research/04-results.md` |
 | مواصفة البروتوكول | ✅ `docs/whitepaper/02-funp-spec.md` | قابلة للتنفيذ بلغات أخرى |
 | تحليل الأمان | ✅ `docs/whitepaper/04-threat-model.md` | يذكر ما هو محمي وما ليس محمياً |
@@ -103,7 +124,7 @@
 # 1) تثبيت
 npm install
 
-# 2) الاختبارات (64 اختباراً حقيقياً: تشفير، توجيه، بوابة، SSRF، أسماء، استضافة، اكتشاف، كاش)
+# 2) الاختبارات (78 اختباراً حقيقياً: تشفير، توجيه، بوابة، SSRF، أسماء، استضافة، اكتشاف، كاش، أنفاق، DNS، أقمار)
 npm test
 
 # 3) تجربة التوزيع: 5 بوابات + 2 محطة + مركز + قياس كامل (7 فحوص)
@@ -114,7 +135,7 @@ node tools/sim.mjs --nodes 5 --gateway
 #   ثم افتح http://127.0.0.1:42000  (أي عقدة) وجرّب:  http://site.example:8080/
 
 # 5) تطبيق أندرويد: ابنِ الـ APK من داخل المستودع (بلا Android Studio/Gradle/SDK)
-cd apps/android && ./build-apk.sh           # ← Becetti-Internet.apk (موقّع، ~84 KB)
+cd apps/android && ./build-apk.sh           # ← Becetti-Internet.apk (v0.5، موقّع، ~227 KB)
 ./test/run-tests.sh                         # 23/23 اختبار لمنطق الأسماء (JVM عادي)
 adb install -r Becetti-Internet.apk         # على هاتف USB debugging مفعّل
 adb forward tcp:46657 tcp:46657             # ← التطبيق يتصل بـ http://127.0.0.1:46657

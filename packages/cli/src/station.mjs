@@ -20,7 +20,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import dgram from 'node:dgram';
-import { MeshNode, Identity, MeshDnsResolver, startDnsForwarder, parseBecettiUrl, createLogger } from '@becetti/funp-core';
+import { MeshNode, Identity, MeshDnsResolver, startDnsForwarder, parseBecettiUrl, createLogger, satProfile } from '@becetti/funp-core';
 
 const DEFAULT_PROXY_PORT = 46661;
 const DEFAULT_DNS_PORT = 46662;
@@ -85,7 +85,7 @@ function bridgeTunnel(tunnel, socket) {
  *   - absolute-form GET http://host/path -> fetch through the mesh (HTTP proxy)
  *   - GET /__station      -> JSON status
  */
-export async function startStationProxy({ node, host = '127.0.0.1', port = 0, allowFetch = true, logger = null } = {}) {
+export async function startStationProxy({ node, host = '127.0.0.1', port = 0, allowFetch = true, tunnelTimeoutMs = 12000, logger = null } = {}) {
   const log = logger || createLogger('station-proxy', { level: 'warn' });
   const stats = { connect: 0, connectOk: 0, connectFail: 0, httpFetch: 0, bytesUp: 0, bytesDown: 0, active: 0, dns: 0 };
   const activeTunnels = new Set();
@@ -144,7 +144,7 @@ export async function startStationProxy({ node, host = '127.0.0.1', port = 0, al
     let tunnel;
     try {
       const { host: targetHost, port: targetPort } = parseHostPort(req.url, 443);
-      tunnel = await node.openTunnel(targetHost, targetPort, { timeoutMs: 12000 });
+      tunnel = await node.openTunnel(targetHost, targetPort, { timeoutMs: tunnelTimeoutMs });
       stats.connectOk++;
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       activeTunnels.add(tunnel);
@@ -270,7 +270,7 @@ export function parseHttpHost(buf) {
  * This is what lets a phone with NO proxy setting (just Wi-Fi to the station)
  * open https://example.com normally.
  */
-export async function startTransparentProxy({ node, host = '127.0.0.1', tlsPort = 0, httpPort = 0, tlsTargetPort = 443, httpTargetPortDefault = 80, logger = null } = {}) {
+export async function startTransparentProxy({ node, host = '127.0.0.1', tlsPort = 0, httpPort = 0, tlsTargetPort = 443, httpTargetPortDefault = 80, tunnelTimeoutMs = 12000, logger = null } = {}) {
   const log = logger || createLogger('station-transparent', { level: 'warn' });
   const stats = { tlsConnections: 0, tlsOk: 0, tlsFail: 0, tlsNoSni: 0, httpRequests: 0, httpOk: 0, httpFail: 0, bytesUp: 0, bytesDown: 0 };
 
@@ -326,7 +326,7 @@ export async function startTransparentProxy({ node, host = '127.0.0.1', tlsPort 
         else stats.httpRequests++;
         let tunnel;
         try {
-          tunnel = await node.openTunnel(target.host, target.port, { timeoutMs: 12000 });
+          tunnel = await node.openTunnel(target.host, target.port, { timeoutMs: tunnelTimeoutMs });
         } catch (err) {
           log.warn(`transparent ${kind} ${target.host}:${target.port} failed: ${err.message}`);
           if (kind === 'tls') stats.tlsFail++;
@@ -382,7 +382,7 @@ export async function startTransparentProxy({ node, host = '127.0.0.1', tlsPort 
  * A tiny SOCKS5 server (no auth, CONNECT only) that tunnels through the mesh.
  * Lets apps that speak SOCKS5 (Telegram, many browsers) use the station.
  */
-export async function startSocks5({ node, host = '127.0.0.1', port = 0, logger = null } = {}) {
+export async function startSocks5({ node, host = '127.0.0.1', port = 0, tunnelTimeoutMs = 12000, logger = null } = {}) {
   const log = logger || createLogger('station-socks', { level: 'warn' });
   const stats = { connects: 0, ok: 0, fail: 0 };
   const server = net.createServer((socket) => {
@@ -434,7 +434,7 @@ export async function startSocks5({ node, host = '127.0.0.1', port = 0, logger =
           }
           stats.connects++;
           try {
-            const tunnel = await node.openTunnel(host, targetPort, { timeoutMs: 12000 });
+            const tunnel = await node.openTunnel(host, targetPort, { timeoutMs: tunnelTimeoutMs });
             stats.ok++;
             socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
             if (buf.length) tunnel.write(buf);
@@ -475,6 +475,9 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
     ? loadIdentity(dataDir, args.name || 'station').identity
     : Identity.loadOrCreate(`${dataDir}/identity.json`, args.name || 'station');
 
+  const satName = args.sat && args.sat !== true ? String(args.sat) : null;
+  const sat = satName ? satProfile(satName) : {};
+  const tunnelTimeoutMs = satName === 'geo' ? 40000 : satName === 'leo' ? 20000 : 12000;
   const options = {
     pingIntervalMs: 1500,
     announceIntervalMs: 2000,
@@ -484,6 +487,7 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
     reconnectBaseMs: 300,
     reconnectMaxMs: 5000,
     ...(args['fast'] ? { pingIntervalMs: 400, announceIntervalMs: 600, announceFloodIntervalMs: 1800, topoMaxAgeMs: 8000 } : {}),
+    ...sat,
   };
   const node = new MeshNode({ identity, name: args.name || 'station', options, logger });
   await node.start({ host: args.host || '0.0.0.0', port: args.port !== undefined ? Number(args.port) : 46656 });
@@ -496,9 +500,9 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
 
   const proxyHost = args['proxy-host'] || '127.0.0.1';
   const proxyPortWant = args['proxy-port'] !== undefined ? Number(args['proxy-port']) : args['fast'] ? 0 : DEFAULT_PROXY_PORT;
-  const proxy = await startStationProxy({ node, host: proxyHost, port: proxyPortWant, logger });
+  const proxy = await startStationProxy({ node, host: proxyHost, port: proxyPortWant, tunnelTimeoutMs, logger });
   const socksPortWant = args['socks-port'] !== undefined ? Number(args['socks-port']) : args['fast'] ? 0 : 46668;
-  const socks = await startSocks5({ node, host: proxyHost, port: socksPortWant, logger });
+  const socks = await startSocks5({ node, host: proxyHost, port: socksPortWant, tunnelTimeoutMs, logger });
   const resolver = new MeshDnsResolver({ node, timeoutMs: 4000 });
   const dnsHost = args['dns-host'] || '127.0.0.1';
   const dnsPortWant = args['dns-port'] !== undefined ? Number(args['dns-port']) : args['fast'] ? 0 : DEFAULT_DNS_PORT;
@@ -511,6 +515,7 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
     host: transparentHost,
     tlsPort: args['transparent-tls-port'] !== undefined ? Number(args['transparent-tls-port']) : args['fast'] ? 0 : DEFAULT_TLS_TRANSPARENT_PORT,
     httpPort: args['transparent-http-port'] !== undefined ? Number(args['transparent-http-port']) : args['fast'] ? 0 : DEFAULT_HTTP_TRANSPARENT_PORT,
+    tunnelTimeoutMs,
     logger,
   });
 
@@ -523,6 +528,7 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
   console.log(`transparent tls: ${transparent.host}:${transparent.tlsPort}  (nftables redirect for tcp/443: SNI → mesh tunnel)`);
   console.log(`transparent http: ${transparent.host}:${transparent.httpPort} (nftables redirect for tcp/80: Host → mesh tunnel)`);
   console.log(`status         : http://${proxy.host}:${proxy.port}/__station`);
+  if (satName) console.log(`satellite      : profile ${satName} — tunnel timeout ${tunnelTimeoutMs} ms, ${options.requestTimeoutMs} ms request timeout`);
 
   return {
     node,

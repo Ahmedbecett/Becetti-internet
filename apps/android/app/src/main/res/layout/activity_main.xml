@@ -49,6 +49,39 @@
                 android:text="عقدة / محطة" />
         </LinearLayout>
 
+        <!-- ================= LINK OPTIONS (shared by both modes) ================= -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
+
+            <Button
+                android:id="@+id/satButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="قمر صناعي: عادي"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/transportButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="الوصلة: WebSocket"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/linkHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:text="الوصلة العادية لمحطات Wi-Fi. «قمر صناعي GEO/LEO» يمدّ المهلات لوصلة الأقمار (600/40 ms RTT) و«Line» للاتصال بمركز الأقمار عبر جسر المودم."
+            android:textColor="#51637F"
+            android:textSize="11sp" />
+
         <!-- ================= USER MODE PANEL ================= -->
         <LinearLayout
             android:id="@+id/userPanel"

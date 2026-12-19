@@ -16,11 +16,16 @@ import android.widget.TextView
 /**
  * In-app browser:
  *   - `name.becetti` (or .freeweb / .bns / a bare label) -> fetched from inside
- *     the mesh through Becetti Web (/api/web) — no public internet involved.
- *   - `https://…` -> fetched through an authorized exit gateway (/api/fetch).
+ *     the mesh through Becetti Web (`web.get`) — no public internet involved.
+ *   - `https://…` -> fetched through an authorized exit gateway (`gateway.http`).
+ *
+ * The page is fetched by the **embedded Kotlin FUNP node** when one is running
+ * (VPN user mode or node mode), so the phone needs no external daemon at all;
+ * if no embedded node is up, it falls back to a local daemon at the configured
+ * API address (`adb forward …`).
  *
  * Link clicks inside a rendered page are intercepted and routed through the
- * Same mesh path (never directly from the WebView), so the device does not
+ * same mesh path (never directly from the WebView), so the device does not
  * need its own internet connection for in-mesh pages.
  *
  * JavaScript is disabled in the WebView (security default). Framework-only.
@@ -28,6 +33,7 @@ import android.widget.TextView
 class BrowserActivity : Activity() {
 
     private lateinit var api: BecettiApi
+    private var settings: Settings? = null
     private lateinit var urlInput: EditText
     private lateinit var webView: WebView
     private lateinit var textView: TextView
@@ -39,7 +45,8 @@ class BrowserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
-        api = BecettiApi(Settings(this).apiBase)
+        settings = Settings(this)
+        api = BecettiApi(settings!!.apiBase)
 
         urlInput = findViewById(R.id.urlInput)
         webView = findViewById(R.id.webView)
@@ -68,7 +75,11 @@ class BrowserActivity : Activity() {
         urlInput.setText(start)
         openUrl(start)
 
-        Bg.run({ runCatching { api.names().joinToString(" · ") { it.name } }.getOrElse { "" } }) { names ->
+        Bg.run({
+            val node = BecettiVpnService.currentNode
+            if (node != null) node.nameRecords.keys.sorted().joinToString(" · ")
+            else runCatching { api.names().joinToString(" · ") { it.name } }.getOrElse { "" }
+        }) { names ->
             if (names.isNotEmpty()) titleView.text = "أسماء داخل الشبكة: $names"
         }
     }
@@ -87,6 +98,11 @@ class BrowserActivity : Activity() {
         imageView.visibility = ImageView.GONE
         scroll.visibility = ScrollView.GONE
 
+        val embedded = BecettiVpnService.currentNode
+        if (embedded != null) {
+            fetchViaEmbeddedNode(embedded, url, inMesh)
+            return
+        }
         Bg.run(
             work = { api.fetch(url) },
             done = { res ->
@@ -97,6 +113,44 @@ class BrowserActivity : Activity() {
             },
             onError = { t -> statusView.text = "خطأ غير متوقع: ${t.message}" },
         )
+    }
+
+    /**
+     * Fetch through the phone's own embedded FUNP node (no daemon needed):
+     *   - Becetti names -> resolve the BNS record, then `web.get` on the host node.
+     *   - http(s) URLs  -> `gateway.http` on the best gateway (with failover).
+     */
+    private fun fetchViaEmbeddedNode(node: FreewebNode, url: String, inMesh: Boolean) {
+        val t0 = System.currentTimeMillis()
+        if (inMesh) {
+            val (name, path) = BecettiNames.parseBecetti(url)
+            statusView.text = "جاري البحث عن $name داخل الشبكة…"
+            node.resolveName(name, onOk = { rec ->
+                if (rec == null) {
+                    Bg.ui {
+                        statusView.text = "الاسم $name غير معروف في الشبكة بعد (تأكد أن الموقع منشور عبر publishName)."
+                    }
+                    return@resolveName
+                }
+                val host = rec["nodeId"].asStr()
+                val site = rec["site"].asStr().ifEmpty { name.substringBefore('.') }
+                Bg.ui { statusView.text = "جاري الجلب من $name عبر ${host.take(8)}… (Becetti Web)" }
+                node.webGet(host, site, path, onOk = { status, ct, bytes ->
+                    Bg.ui {
+                        render(FetchResult.Ok(status, ct, bytes, host, System.currentTimeMillis() - t0), url, true)
+                    }
+                }, onErr = { err ->
+                    Bg.ui { statusView.text = "فشل الجلب من الشبكة الداخلية: $err" }
+                })
+            })
+            return
+        }
+        statusView.text = "جاري الجلب عبر بوابة الخروج (المحرك المدمج)…"
+        node.fetchHttp(url, onOk = { status, ct, bytes, via, elapsedMs ->
+            Bg.ui { render(FetchResult.Ok(status, ct, bytes, via, elapsedMs), url, false) }
+        }, onErr = { err ->
+            Bg.ui { statusView.text = "فشل الجلب عبر البوابة: $err" }
+        })
     }
 
     private fun render(res: FetchResult.Ok, requested: String, inMesh: Boolean) {

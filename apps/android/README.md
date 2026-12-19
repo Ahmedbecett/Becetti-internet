@@ -1,5 +1,13 @@
 # Becetti Internet — تطبيق أندرويد (Kotlin، بدون أي مكتبات خارجية)
 
+> **v0.5 — تحديث:** يضيف **نقل Line للأقمار الصناعية** (`FreewebLine.kt`: إطار بطول
+> 4 بايت فوق TCP، بلا HTTP Upgrade ولا masking)، **ملفّي مهلات GEO/LEO** داخل المحرك
+> (طلب 45/25 ثانية، إعلان 30/15، نفق 40/20)، **متصفحاً مدمجاً بلا daemon**
+> (`fetchHttp` + `webGet` + سجل BNS داخل التطبيق)، وزرّين في الواجهة: «قمر صناعي:
+> عادي/GEO/LEO» و«الوصلة: WebSocket/Line». اختبار Kotlin↔Node يشمل الآن: fetchHttp،
+> نشر/حل BNS + `web.get`، والاتصال بمركز أقمار (`HubNetwork`) عبر Line.
+> `docs/satellite.md` للتفاصيل. (بقية التحديث v0.4 أدناه.)
+>
 > **v0.4 — تحديث كبير:** التطبيق صار يحمل **محرك FUNP أصلياً بلغة Kotlin** داخل الـ APK
 > (`FreewebCrypto/Noise/Packet/Node.kt`): مصافحة Noise XX، توقيع Ed25519 للحزم،
 > إعلانات link-state، توجيه متعدد القفزات، REQ/RES، **أنفاق TCP (CONNECT-style)**،
@@ -23,7 +31,7 @@
 ## ✅ APK جاهز — من داخل المستودع
 
 ```
-apps/android/Becetti-Internet.apk              (216,475 bytes ≈ 212 KB، v0.4.0، موقّع بمفتاح debug، APK Signature Scheme v2)
+apps/android/Becetti-Internet.apk              (232,485 bytes ≈ 227 KB، v0.5.0 / versionCode 5، موقّع بمفتاح debug، APK Signature Scheme v2)
 apps/android/build/Becetti-Internet.apk        (نفس الملف، ناتج البناء في build/ المستثناة من Git)
 ```
 الملف مضمّن في المستودع أيضاً (`apps/android/Becetti-Internet.apk`) حتى تستطيع تنزيله

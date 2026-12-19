@@ -30,6 +30,9 @@ import {
   formatBytes,
   DEFAULT_GATEWAY_POLICY,
   PROTOCOL_VERSION,
+  satProfile,
+  createHubNetwork,
+  SAT_HUB_WS_PORT,
 } from '@becetti/funp-core';
 import { daemonApi } from '../src/daemon.mjs';
 import { createUiServer } from '../src/ui-server.mjs';
@@ -92,9 +95,13 @@ Usage:
                     [--socks-port 46668] [--transparent-tls-port 46659] [--transparent-http-port 46660]
                     (FREEWEB station: mesh node + CONNECT/SOCKS5 proxies + transparent SNI/HTTP proxies + DNS forwarder)
   becetti relay     [--port 46656] [--name NAME] [--peers ...]  (relay + rendezvous mediator for NAT'd peers)
+  becetti sat-relay [--port 46656] [--ws-port 46663] [--name NAME] [--peers ...] [--sat geo|leo]
+                    (satellite hub: line-protocol listener for satellite modems + WS listener for local stations)
   becetti info      [--data-dir ~/.becetti]
 
 Every command creates/reuses an Ed25519+X25519 identity in --data-dir.
+Satellite links: add --sat geo|leo to node/gateway/station/relay/sat-relay to stretch
+timers for a high-latency, metered satellite uplink (see docs/satellite.md).
 LAN auto-discovery is ON by default (UDP multicast 239.255.66.66:46656); disable with --no-discovery.
 Name records: "becetti names publish --name alice --site alice" / "becetti names resolve alice.becetti".
 `);
@@ -109,14 +116,22 @@ export function loadIdentity(dataDir, name = '') {
   return { identity: id, file };
 }
 
+/** MeshNode options for `--sat geo|leo` (empty when no satellite profile is requested). */
+function satOptions(args) {
+  const name = args.sat && args.sat !== true ? String(args.sat) : null;
+  return name ? satProfile(name) : {};
+}
+
 export async function runNode(args = {}) {
   const dataDir = args['data-dir'] || DEFAULT_DATA_DIR;
   const { identity } = loadIdentity(dataDir, args.name || '');
   const { host, port } = parseListen(args);
   const logger = createLogger('becetti', { level: args.verbose ? 'debug' : 'info' });
+  const sat = satOptions(args);
 
-  const node = new MeshNode({ identity, name: args.name || '', logger });
+  const node = new MeshNode({ identity, name: args.name || '', logger, options: { ...sat } });
   await node.start({ host, port });
+  if (args.sat && args.sat !== true) console.log(`satellite    : profile ${args.sat} (${satProfile(String(args.sat)).requestTimeoutMs} ms request timeout)`);
 
   const peers = parseList(args.peers);
   for (const p of peers) node.addPeer(p);
@@ -182,6 +197,7 @@ export async function runGateway(args = {}) {
     operator: args.operator || '',
     policyNote: args['policy-note'] || '',
     policy,
+    options: satOptions(args),
   });
   await gw.start({ host, port });
 
@@ -219,6 +235,7 @@ export async function runGateway(args = {}) {
 export async function runStationCmd(args = {}) {
   const { runStation } = await import('../src/station.mjs');
   const station = await runStation(args, { loadIdentity });
+  if (args.sat && args.sat !== true) console.log(`satellite      : profile ${args.sat} — tunnel/DNS timeouts stretched for high latency`);
   const discovery = await attachDiscovery(station.node, args, createLogger('station-disc', { level: args.verbose ? 'debug' : 'info' }));
   if (discovery) console.log(`discovery      : on (udp multicast 239.255.66.66:${discovery.port})`);
   wireShutdown(async () => {
@@ -269,7 +286,7 @@ export async function runRelay(args = {}) {
   const { identity } = loadIdentity(dataDir, args.name || 'relay');
   const { host, port } = parseListen(args);
   const logger = createLogger('becetti-relay', { level: args.verbose ? 'debug' : 'info' });
-  const node = new MeshNode({ identity, name: args.name || 'relay', logger });
+  const node = new MeshNode({ identity, name: args.name || 'relay', logger, options: satOptions(args) });
   await node.start({ host, port });
   const peers = parseList(args.peers);
   for (const p of peers) node.addPeer(p);
@@ -280,6 +297,46 @@ export async function runRelay(args = {}) {
   console.log(`services     : relay.send, rendezvous, web (peers can punch through this node)`);
   wireShutdown(async () => {
     discovery?.stop();
+    void relay;
+    void rendezvous;
+    await node.stop();
+  });
+  printPeriodicStatus(node);
+  await new Promise(() => {});
+}
+
+
+/**
+ * `becetti sat-relay` — the satellite hub.
+ *
+ * Listens for FUNP links over the **line protocol** (length-prefixed TCP) for
+ * satellite clients (VSAT/LEO modem serial→TCP bridge, Iridium/Thuraya
+ * adapter, DVB-S2 return channel shim) on `--port`, and for ordinary
+ * WebSocket FUNP links on `--ws-port` so local stations/phones can attach to
+ * the same node. Dials `--peers` (gateways/relays) over WebSocket.
+ * Use `--sat geo` (600 ms RTT) or `--sat leo` (40 ms RTT) for the timers.
+ */
+export async function runSatRelay(args = {}) {
+  const dataDir = args['data-dir'] || DEFAULT_DATA_DIR;
+  const { identity } = loadIdentity(dataDir, args.name || 'sat-relay');
+  const { host, port } = parseListen(args);
+  const wsPort = args['ws-port'] !== undefined ? Number(args['ws-port']) : SAT_HUB_WS_PORT;
+  const logger = createLogger('becetti-sat', { level: args.verbose ? 'debug' : 'info' });
+  const profile = args.sat && args.sat !== true ? String(args.sat) : 'geo';
+  const options = satProfile(profile);
+  const network = createHubNetwork({ wsPort, logger });
+  const node = new MeshNode({ identity, name: args.name || 'sat-relay', network, options, logger });
+  await node.start({ host, port });
+  const peers = parseList(args.peers);
+  for (const p of peers) node.addPeer(p);
+  const { relay, rendezvous } = attachRelay(node, args, logger);
+  console.log(`sat-relay id : ${node.nodeId}`);
+  console.log(`line port    : ${host}:${node.listeningPort}  (length-prefixed FUNP links — satellite modems/clients)`);
+  console.log(`ws port      : ${network.wsPort ? `${host}:${network.wsPort}` : 'unavailable'}  (ordinary FUNP WebSocket links — local stations)`);
+  console.log(`uplink peers : ${peers.join(', ') || '(none — add --peers gateway:46656)'}`);
+  console.log(`sat profile  : ${profile} (${options.requestTimeoutMs} ms request timeout, ${options.pingIntervalMs} ms ping, ${options.announceFloodIntervalMs} ms announce flood)`);
+  console.log(`services     : relay.send, rendezvous  (hub relays traffic, it does not create bandwidth)`);
+  wireShutdown(async () => {
     void relay;
     void rendezvous;
     await node.stop();
@@ -437,7 +494,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
-  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, names: runNames, info: runInfo }[cmd];
+  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, 'sat-relay': runSatRelay, names: runNames, info: runInfo }[cmd];
   if (!run) {
     usage();
     process.exit(cmd ? 1 : 0);

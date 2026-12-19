@@ -31,18 +31,20 @@ private fun out(line: String) {
 
 fun main(args: Array<String>) {
     if (args.size < 2) {
-        out("USAGE bridge <host:port> [name]")
+        out("USAGE bridge <host:port> [name] [profile] [ws|line]")
         return
     }
     val name = args.getOrElse(1) { "kotlin-phone" }
+    val profile = args.getOrElse(2) { FreewebNode.PROFILE_NORMAL }
+    val transport = args.getOrElse(3) { FunpTransportKind.WS }
     val identity = FreewebIdentity.generate("kotlin-bridge")
-    val node = FreewebNode(identity, name)
+    val node = FreewebNode(identity, name, profile)
     node.start()
     node.onEvent = { ev, data ->
         if (ev == "link_up" || ev == "link_down") out("EVENT $ev $data")
     }
     val (host, portStr) = args[0].split(":")
-    node.dial(host, portStr.toInt(), onReady = { peerId ->
+    node.dial(host, portStr.toInt(), transport, onReady = { peerId ->
         out("READY ${identity.nodeId} PEER $peerId")
     }, onError = { err ->
         out("DIAL_ERR ${err.message}")
@@ -88,6 +90,54 @@ fun main(args: Array<String>) {
                     }
                 )
                 latch.await(9, TimeUnit.SECONDS)
+            }
+            "fetchhttp" -> {
+                // Embedded node's own gateway.http fetch with failover (no daemon).
+                val url = parts.getOrElse(1) { "" }
+                val latch = CountDownLatch(1)
+                node.fetchHttp(url, 15000, onOk = { status, _, bytes, _, _ ->
+                    out("FETCH_OK $status ${String(bytes, Charsets.UTF_8)}")
+                    latch.countDown()
+                }, onErr = { err ->
+                    out("FETCH_ERR $err")
+                    latch.countDown()
+                })
+                latch.await(16, TimeUnit.SECONDS)
+            }
+            "names" -> {
+                out("NAMES " + node.nameRecords.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value["site"].asStr()}" })
+            }
+            "resolve" -> {
+                // resolve <name> -> RESOLVE_OK <nodeId> <site> | RESOLVE_ERR
+                val n = parts.getOrElse(1) { "" }
+                val latch = CountDownLatch(1)
+                node.resolveName(n, onOk = { rec ->
+                    if (rec == null) out("RESOLVE_ERR not_found")
+                    else out("RESOLVE_OK ${rec["nodeId"].asStr()} ${rec["site"].asStr()}")
+                    latch.countDown()
+                })
+                latch.await(9, TimeUnit.SECONDS)
+            }
+            "web" -> {
+                // web <name> <path> -> WEB_OK <status> <body> | WEB_ERR <msg>
+                val n = parts.getOrElse(1) { "" }
+                val p = parts.getOrElse(2) { "/" }
+                val latch = CountDownLatch(1)
+                node.resolveName(n, onOk = { rec ->
+                    if (rec == null) {
+                        out("WEB_ERR not_found")
+                        latch.countDown()
+                        return@resolveName
+                    }
+                    node.webGet(rec["nodeId"].asStr(), rec["site"].asStr(), p, onOk = { status, _, bytes ->
+                        out("WEB_OK $status ${String(bytes, Charsets.UTF_8)}")
+                        latch.countDown()
+                    }, onErr = { err ->
+                        out("WEB_ERR $err")
+                        latch.countDown()
+                    })
+                })
+                latch.await(10, TimeUnit.SECONDS)
             }
             "dns" -> {
                 val dnsName = parts.getOrElse(1) { "" }

@@ -22,25 +22,20 @@ internal class MiniWebSocket private constructor(
     private val socket: Socket,
     private val input: InputStream,
     private val output: OutputStream
-) {
-    interface Listener {
-        fun onOpen()
-        fun onMessage(data: ByteArray)
-        fun onClosed(code: Int, reason: String)
-        fun onError(err: Throwable)
-    }
+) : FreewebTransport {
+    typealias Listener = FreewebTransport.Listener
 
     private val random = SecureRandom()
     private val closed = AtomicBoolean(false)
     private val writeLock = Any()
-    @Volatile private var listener: Listener? = null
+    @Volatile private var listener: FreewebTransport.Listener? = null
     @Volatile private var readerThread: Thread? = null
 
-    fun setListener(l: Listener) {
+    override fun setListener(l: FreewebTransport.Listener) {
         listener = l
     }
 
-    fun start() {
+    override fun start() {
         val t = Thread({
             try {
                 listener?.onOpen()
@@ -96,7 +91,7 @@ internal class MiniWebSocket private constructor(
                         var reason = ""
                         if (payload.size >= 2) code = ((payload[0].toInt() and 0xff) shl 8) or (payload[1].toInt() and 0xff)
                         if (payload.size > 2) reason = String(payload, 2, payload.size - 2, Charsets.UTF_8)
-                        close(code, reason)
+                        closeWithCode(code, reason)
                         return
                     }
                     0x9 -> sendControl(0xA, payload) // ping -> pong
@@ -137,9 +132,14 @@ internal class MiniWebSocket private constructor(
     }
 
     /** Send a binary frame (masked, as required for clients). */
-    fun send(data: ByteArray): Boolean {
+    override fun send(data: ByteArray): Boolean {
         if (closed.get()) return false
         return writeFrame(0x2, data)
+    }
+
+    /** FreewebTransport.close(): close with a normal 1000 code. */
+    override fun close() {
+        closeWithCode(1000, "")
     }
 
     private fun writeFrame(opcode: Int, data: ByteArray): Boolean {
@@ -175,7 +175,7 @@ internal class MiniWebSocket private constructor(
         }
     }
 
-    fun close(code: Int = 1000, reason: String = "") {
+    fun closeWithCode(code: Int, reason: String) {
         if (!closed.compareAndSet(false, true)) return
         try {
             val r = reason.toByteArray(Charsets.UTF_8)

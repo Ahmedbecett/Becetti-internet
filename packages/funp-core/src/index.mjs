@@ -76,3 +76,14 @@ export {
   DNS_CLASS,
   DNS_RCODE,
 } from './dns.mjs';
+export {
+  SAT_PROFILES,
+  satProfile,
+  LineNetwork,
+  HybridNetwork,
+  HubNetwork,
+  SAT_HUB_WS_PORT,
+  createLineNetwork,
+  createSatHubNetwork,
+  createHubNetwork,
+} from './satellite.mjs';
