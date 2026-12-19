@@ -14,6 +14,12 @@
  *   POST /api/fetch            {url, method, headers, body}   -> JSON (base64 body)
  *   GET  /api/fetch?url=...                  -> raw bytes through a gateway
  *   GET  /api/gateways
+ *   GET  /api/names                             BNS name records known locally
+ *   POST /api/names        {name, site?, services?}  publish a name record (signed by this node)
+ *   GET  /api/resolve?name=alice.becetti        resolve a BNS name -> nodeId/site
+ *   GET  /api/web?node=<id>&site=<s>&path=/    Becetti Web page fetch (raw bytes, in-mesh)
+ *   GET  /api/discovery                        LAN discovery state/counters
+ *   POST /api/discovery    {enabled, port?}    enable/disable LAN auto-discovery
  *   GET  /api/topology
  *   GET  /api/events                         Server-Sent Events stream
  *   GET  /proxy?url=...                      raw bytes through a gateway (for <iframe>/webview)
@@ -47,7 +53,7 @@ function readBody(req, limit = 4 * 1024 * 1024) {
   });
 }
 
-export function createDaemonHandler({ node }) {
+export function createDaemonHandler({ node, discovery = null, siteHost = null }) {
   return async function daemonHandler(req, res) {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -73,6 +79,8 @@ export function createDaemonHandler({ node }) {
           links: st.links,
           topology: st.topology,
           gateways: st.gateways,
+          names: st.names || [],
+          discovery: discovery ? { enabled: discovery.started, counters: discovery.counters, port: discovery.port } : { enabled: false },
           routes: st.routes,
           stats: {
             ...st.stats,
@@ -155,6 +163,91 @@ export function createDaemonHandler({ node }) {
         }
       }
 
+      if (p === '/api/names') {
+        if (req.method === 'GET') {
+          return json(res, 200, { records: node.names.all(), conflicts: [...node.names.conflicts.keys()] });
+        }
+        if (req.method === 'POST') {
+          const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          if (!body.name) return json(res, 400, { error: 'missing name' });
+          try {
+            const { createNameRecord } = await import('@becetti/funp-core');
+            const rec = createNameRecord(node.identity, {
+              name: body.name,
+              site: body.site || undefined,
+              services: Array.isArray(body.services) ? body.services : ['web'],
+              seq: Number.isFinite(body.seq) ? body.seq : Date.now(),
+            });
+            await node.publishName(rec);
+            return json(res, 200, { ok: true, record: rec });
+          } catch (err) {
+            return json(res, 400, { error: err.message });
+          }
+        }
+        return json(res, 405, { error: 'method not allowed' });
+      }
+
+      if (p === '/api/resolve' && req.method === 'GET') {
+        const name = url.searchParams.get('name');
+        if (!name) return json(res, 400, { error: 'missing name' });
+        const known = [...node.topology.nodes.keys(), ...node.links.keys(), node.nodeId];
+        const resolved = node.names.resolve(name, { nodes: known });
+        return json(res, 200, { name, resolved: resolved || null });
+      }
+
+      // Becetti Web: fetch a page from a site hosted inside the mesh.
+      //   /api/web?name=alice.becetti&path=/blog/    (resolve via BNS)
+      //   /api/web?node=<nodeId>&site=alice&path=/   (direct)
+      if (p === '/api/web' && req.method === 'GET') {
+        try {
+          const name = url.searchParams.get('name');
+          const targetPath = url.searchParams.get('path') || '/';
+          let result;
+          if (name) {
+            result = await node.fetchAny(`${name}${targetPath}`, { timeoutMs: 15000 });
+          } else {
+            const targetNode = url.searchParams.get('node');
+            const site = url.searchParams.get('site');
+            if (!targetNode || !site) return json(res, 400, { error: 'provide name=... or node=...&site=...' });
+            const r = await node.webGet(targetNode, { site, path: targetPath, timeoutMs: 15000 });
+            result = { status: r.status, headers: { 'content-type': r.contentType, 'x-becetti-host': targetNode }, body: r.body, via: targetNode };
+          }
+          res.writeHead(result.status, {
+            'content-type': result.headers['content-type'] || 'application/octet-stream',
+            'x-becetti-host': result.headers['x-becetti-host'] || result.via || '',
+            'x-becetti-via': result.via || '',
+            'cache-control': 'no-store',
+          });
+          res.end(result.body);
+          return;
+        } catch (err) {
+          return json(res, 502, { error: err.message });
+        }
+      }
+
+      if (p === '/api/discovery') {
+        if (req.method === 'GET') {
+          return json(res, 200, {
+            enabled: !!discovery?.started,
+            counters: discovery?.counters || null,
+            port: discovery?.port ?? null,
+            interfaces: discovery ? discovery.constructor.localMulticastInterfaces() : [],
+          });
+        }
+        if (req.method === 'POST') {
+          const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          if (!discovery) return json(res, 400, { error: 'daemon started with --no-discovery' });
+          try {
+            if (body.enabled) await discovery.start();
+            else discovery.stop();
+            return json(res, 200, { ok: true, enabled: discovery.started });
+          } catch (err) {
+            return json(res, 500, { error: err.message });
+          }
+        }
+        return json(res, 405, { error: 'method not allowed' });
+      }
+
       if (p === '/api/gateways' && req.method === 'GET') return json(res, 200, node.gateways().map((g) => ({ nodeId: g.nodeId, cost: g.cost, info: g.gatewayInfo })));
       if (p === '/api/topology' && req.method === 'GET') return json(res, 200, node.topology.snapshot());
 
@@ -210,8 +303,8 @@ st();setInterval(st,3000);
   };
 }
 
-export async function daemonApi({ node, host = '127.0.0.1', port = 46657 }) {
-  const server = http.createServer(createDaemonHandler({ node }));
+export async function daemonApi({ node, host = '127.0.0.1', port = 46657, discovery = null, siteHost = null }) {
+  const server = http.createServer(createDaemonHandler({ node, discovery, siteHost }));
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, resolve);

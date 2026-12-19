@@ -35,6 +35,7 @@ import {
 import { Topology } from './topology.mjs';
 import { WsNetwork, normalizeWsUrl } from './network.mjs';
 import { randomId, randomBytes, b64u } from './crypto.mjs';
+import { NameRegistry, validateNameRecord } from './names.mjs';
 
 export class NoRouteError extends Error {}
 export class RequestTimeoutError extends Error {}
@@ -67,6 +68,8 @@ export class MeshNode extends Emitter {
       maxEntries: this.options.maxTopologyEntries,
       logger: this._log,
     });
+    /** BNS name registry (signed name records published on the mesh). */
+    this.names = new NameRegistry({ selfId: this.nodeId, logger: this._log });
     /** @type {Map<string, object>} nodeId -> link record */
     this.links = new Map();
     /** @type {Map<string, object>} address -> {address, failures, timer, dialing, pinnedNodeId} */
@@ -114,6 +117,7 @@ export class MeshNode extends Emitter {
       requestsTimedOut: 0,
       announcesSent: 0,
       announcesReceived: 0,
+      dialAttempts: 0,
       routeDiscoveries: 0,
       reconnectAttempts: 0,
       rttMs: new EWMA(0.25, 0),
@@ -240,6 +244,7 @@ export class MeshNode extends Emitter {
     if (peer.dialing || this._stopped) return;
     peer.dialing = true;
     if (peer.failures > 0 || peer.everConnected) this._stats.reconnectAttempts++;
+    this._stats.dialAttempts++;
     let socket;
     try {
       socket = await this.network.dial(peer.address, { timeoutMs: 6000 });
@@ -713,6 +718,7 @@ export class MeshNode extends Emitter {
 
     if (packet.type === PacketType.NOTIFY) {
       // Broadcast notifications are delivered locally and flooded once.
+      this._applyNotifySideEffects(packet);
       this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: true });
       if (packet.ttl > 1 && this._floodAllowed(packet.src, packet.id)) this._flood(packet, link, packet.ttl - 1);
       return;
@@ -734,6 +740,7 @@ export class MeshNode extends Emitter {
     } else if (type === PacketType.ROUTE_ERR) {
       this._handleRouteErr(packet);
     } else if (type === PacketType.NOTIFY) {
+      this._applyNotifySideEffects(packet);
       this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: false });
     } else if (type === PacketType.ANNOUNCE) {
       // unicast announce (direct neighbour exchange)
@@ -1174,8 +1181,14 @@ export class MeshNode extends Emitter {
           gateway: !!this.gateway,
           gatewayInfo: this.gateway?.info || null,
           neighbors: this._neighbors(),
+          names: this.names.all().map((r) => ({ name: r.name, site: r.site, services: r.services })),
           uptimeMs: Date.now() - this._stats.startedAt,
         });
+        return;
+      }
+      if (service === 'names.list') {
+        // Return this node's local name view (records it has signed or accepted).
+        sendResponse(true, { records: this.names.all() });
         return;
       }
       sendResponse(false, null, `unknown service: ${service}`);
@@ -1237,6 +1250,144 @@ export class MeshNode extends Emitter {
     else pending.reject(new Error(body.error || 'remote error'));
   }
 
+  /** Side effects of NOTIFY packets (BNS name records, ...). */
+  _applyNotifySideEffects(packet) {
+    const body = packet.body || {};
+    if (body.topic === 'bns.name' && body.payload) {
+      const rec = body.payload;
+      // The packet's origin must be the record's owner: prevents anyone from
+      // publishing a record on behalf of another node.
+      if (rec.nodeId !== packet.src) return;
+      const changed = this.names.put(rec);
+      if (changed) {
+        this.emit(NodeEvent.PEER_ANNOUNCE, { origin: packet.src, type: 'bns.name', name: rec.name });
+        this._log.debug(`accepted BNS record ${rec.name} -> ${rec.nodeId.slice(0, 8)} (site ${rec.site})`);
+      }
+    }
+  }
+
+  /**
+   * Publish a name record from this node (signed by this node's identity).
+   * The record is delivered to all nodes (broadcast NOTIFY) and also to each
+   * direct neighbour as a unicast NOTIFY (so a lossy flood still converges).
+   * Uses NOTIFY carrying the record; origin signature already authenticates it.
+   */
+  async publishName(record) {
+    if (record.nodeId !== this.nodeId) throw new Error('cannot publish a name record owned by another node');
+    const v = validateNameRecord(record);
+    if (!v.ok) throw new Error(`invalid name record: ${v.error}`);
+    this.names.put(record);
+    // unicast to direct neighbours (reliable), then broadcast for the mesh
+    for (const rec of this.links.values()) {
+      if (!rec.link.isReady) continue;
+      const p = createPacket(this.identity, {
+        type: PacketType.NOTIFY,
+        src: this.nodeId,
+        dst: rec.nodeId,
+        route: [rec.nodeId],
+        ttl: 3,
+        body: { topic: 'bns.name', payload: record },
+      });
+      this._sendDirect(p, rec.link);
+    }
+    await this.notify(BROADCAST, { topic: 'bns.name', payload: record, ttl: 8 });
+    return record;
+  }
+
+  /**
+   * Browse a site hosted on another node (Becetti Web, service `web.get`).
+   * @param {string} nodeId host node
+   * @param {{site: string, path?: string, timeoutMs?: number}} opts
+   * @returns {Promise<{status:number, contentType:string, body:Buffer, size:number, title?:string}>}
+   */
+  async webGet(nodeId, { site, path: p = '/', timeoutMs = this.options.requestTimeoutMs } = {}) {
+    const res = await this.request(nodeId, { service: 'web.get', payload: { site, path: p }, timeoutMs });
+    if (!res || typeof res !== 'object') throw new Error('malformed web.get response');
+    return {
+      status: res.status,
+      contentType: res.contentType || 'application/octet-stream',
+      body: res.body ? Buffer.from(res.body, 'base64') : Buffer.alloc(0),
+      size: res.size ?? 0,
+      title: res.title,
+      site: res.site,
+      path: res.path,
+    };
+  }
+
+  /** List sites hosted on a node. */
+  async webList(nodeId, { timeoutMs = this.options.requestTimeoutMs } = {}) {
+    const res = await this.request(nodeId, { service: 'web.list', payload: null, timeoutMs });
+    return Array.isArray(res?.sites) ? res.sites : [];
+  }
+
+  /**
+   * Fetch a URL through the mesh. Supports:
+   *   - http(s):// URLs  -> through a gateway (gateway.http)
+   *   - <name>.becetti / .freeweb / .bns  -> BNS resolution + Becetti Web (`web.get`)
+   *     e.g.  "alice.becetti", "becetti://alice.becetti/blog/index.html"
+   *   - <self-certifying-name>.<tld>      -> resolved by matching known nodes
+   *
+   * @param {string} url
+   * @param {object} [opts]
+   */
+  async fetchAny(url, opts = {}) {
+    const s = String(url || '').trim();
+    const c = parseBecettiUrl(s);
+    if (c) return await this._fetchBecettiUrl(c, opts);
+    return await this.fetchUrl(s, opts);
+  }
+
+  async _fetchBecettiUrl({ name, path: p }, opts = {}) {
+    const canonical = name;
+    let resolved = this.names.resolve(canonical);
+    if (!resolved) {
+      // Try self-certifying name against all known nodes.
+      const known = [...this.topology.nodes.keys(), ...this.links.keys(), this.nodeId];
+      resolved = this.names.resolve(canonical, { nodes: known });
+      if (!resolved) {
+        // As a last resort, ask the mesh (nearest neighbours) for records we miss.
+        await this.syncNames().catch(() => {});
+        resolved = this.names.resolve(canonical, { nodes: [...new Set([...this.topology.nodes.keys(), ...this.links.keys(), this.nodeId])] });
+      }
+    }
+    if (!resolved) throw new NoRouteError(`unknown name: ${canonical}`);
+    const nodeId = resolved.nodeId;
+    const site = resolved.site || /^[^.]+/.exec(canonical)[0];
+    const res = await this.webGet(nodeId, { site, path: p, timeoutMs: opts.timeoutMs || this.options.requestTimeoutMs });
+    if (opts.returnEnvelope) return { ...res, nodeId, name: canonical };
+    return {
+      status: res.status,
+      headers: { 'content-type': res.contentType, 'x-becetti-site': `${site}.${canonical.split('.').pop()}`, 'x-becetti-host': nodeId, 'x-becetti-via': nodeId },
+      body: res.body,
+      truncated: false,
+      via: nodeId,
+      name: canonical,
+    };
+  }
+
+  /**
+   * Ask neighbours for name records we do not have (best-effort, bounded).
+   * Used lazily when resolving an unknown name.
+   */
+  async syncNames({ timeoutMs = 1500 } = {}) {
+    const asked = [...this.links.keys()].slice(0, 4);
+    if (!asked.length) return 0;
+    const before = this.names.records.size;
+    await Promise.all(
+      asked.map(async (nodeId) => {
+        try {
+          const res = await this.request(nodeId, { service: 'names.list', payload: null, timeoutMs });
+          for (const rec of res?.records || []) {
+            if (rec && rec.nodeId !== this.nodeId) this.names.put(rec);
+          }
+        } catch {
+          /* ignore */
+        }
+      }),
+    );
+    return this.names.records.size - before;
+  }
+
   // -------------------------------------------------------------------------
   // Gateways & HTTP
   // -------------------------------------------------------------------------
@@ -1259,8 +1410,6 @@ export class MeshNode extends Emitter {
    * @param {{method?: string, headers?: Record<string,string>, body?: string|Buffer, timeoutMs?: number, maxBytes?: number, gatewayNodeId?: string}} [opts]
    */
   async fetchUrl(url, opts = {}) {
-    const gw = opts.gatewayNodeId || this.pickGateway()?.nodeId;
-    if (!gw) throw new NoRouteError('no gateway available in the mesh');
     const payload = {
       url,
       method: (opts.method || 'GET').toUpperCase(),
@@ -1268,20 +1417,45 @@ export class MeshNode extends Emitter {
       body: opts.body ? Buffer.from(opts.body).toString('base64') : null,
       maxBytes: opts.maxBytes ?? 2 * 1024 * 1024,
     };
-    const res = await this.request(gw, {
-      service: 'gateway.http',
-      payload,
-      timeoutMs: opts.timeoutMs ?? 30000,
-    });
-    if (!res || typeof res !== 'object') throw new Error('malformed gateway response');
-    const bodyBuf = res.body ? Buffer.from(res.body, 'base64') : Buffer.alloc(0);
-    return {
-      status: res.status,
-      headers: res.headers || {},
-      body: bodyBuf,
-      truncated: !!res.truncated,
-      via: gw,
-    };
+    // Candidate gateways: the explicitly requested one, else all known gateways
+    // sorted by path cost (closest first). If the closest gateway fails
+    // (unreachable, rate limited, timeout), the next one is tried.
+    let candidates;
+    if (opts.gatewayNodeId) candidates = [opts.gatewayNodeId];
+    else candidates = this.gateways().filter((g) => Number.isFinite(g.cost)).map((g) => g.nodeId);
+    if (!candidates.length) throw new NoRouteError('no gateway available in the mesh');
+
+    const errors = [];
+    let policyError = null;
+    for (const gw of candidates.slice(0, Math.max(1, opts.maxGateways ?? 3))) {
+      try {
+        const res = await this.request(gw, {
+          service: 'gateway.http',
+          payload,
+          timeoutMs: opts.timeoutMs ?? 30000,
+        });
+        if (!res || typeof res !== 'object') throw new Error('malformed gateway response');
+        const bodyBuf = res.body ? Buffer.from(res.body, 'base64') : Buffer.alloc(0);
+        return {
+          status: res.status,
+          headers: res.headers || {},
+          body: bodyBuf,
+          truncated: !!res.truncated,
+          via: gw,
+          cached: !!res.cached,
+        };
+      } catch (err) {
+        errors.push(`${gw.slice(0, 8)}: ${err.message}`);
+        // A gateway's own policy refusal ("I do not allow this host") is not the
+        // network's answer: try the next gateway. If *every* gateway refuses,
+        // the most informative policy error is surfaced below.
+        if (!policyError && /blocked_|host_not_allowed|method_not_allowed|bad_url|bad_scheme|blocked_port/.test(err.message)) {
+          policyError = err;
+        }
+      }
+    }
+    if (policyError) throw policyError;
+    throw new Error(`all gateways failed: ${errors.join('; ')}`);
   }
 
   /** Convenience: GET a URL as text. */
@@ -1324,6 +1498,7 @@ export class MeshNode extends Emitter {
       })),
       topology: this.topology.snapshot(),
       gateways: this.gateways().map((g) => ({ nodeId: g.nodeId, cost: Number.isFinite(g.cost) ? Math.round(g.cost * 10) / 10 : null, info: g.gatewayInfo })),
+      names: this.names.all().map((r) => ({ name: r.name, nodeId: r.nodeId, site: r.site, services: r.services, seq: r.seq })),
       routes: [...this.routes.entries()].map(([dst, r]) => ({ dst, hops: r.path.length, via: r.via, expiresInMs: r.expiresAt - Date.now() })),
       stats: this.stats(),
     };
@@ -1336,6 +1511,42 @@ function packetByteSize(p) {
   } catch {
     return 0;
   }
+}
+
+/**
+ * Parse a "Becetti URL": `name.becetti[/path]`, `becetti://name.becetti/path`,
+ * or a bare `alice` (assumed to be `alice.becetti`). Returns null when the
+ * string is not a BNS-style name (e.g. it is an http(s) URL).
+ */
+export function parseBecettiUrl(input) {
+  let s = String(input || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return null;
+  if (/^becetti:\/\//i.test(s)) {
+    const rest = s.replace(/^becetti:\/\//i, '');
+    const slash = rest.indexOf('/');
+    const name = slash === -1 ? rest : rest.slice(0, slash);
+    const p = slash === -1 ? '/' : rest.slice(slash);
+    const c = parseNameForUrl(name);
+    return c ? { name: c, path: p || '/' } : null;
+  }
+  // bare host/path form
+  const slash = s.indexOf('/');
+  const hostPart = slash === -1 ? s : s.slice(0, slash);
+  const p = slash === -1 ? '/' : s.slice(slash);
+  const c = parseNameForUrl(hostPart);
+  if (!c) return null;
+  return { name: c, path: p || '/' };
+}
+
+function parseNameForUrl(host) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  if (!h) return null;
+  // Only BNS tlds or bare single-label names
+  const parts = h.split('.');
+  if (parts.length === 1) return `${parts[0]}.becetti`;
+  if (parts.length === 2 && ['becetti', 'freeweb', 'bns'].includes(parts[1])) return h;
+  return null;
 }
 
 /** Local non-loopback IPv4 addresses of this machine (best effort). */

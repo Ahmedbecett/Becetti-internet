@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>أهلاً بك في Becetti Internet</title>
+<style>
+  body{font-family:Tahoma,system-ui,sans-serif;background:#070d1a;color:#e8eefb;margin:0;padding:32px;line-height:1.9}
+  .wrap{max-width:760px;margin:0 auto}
+  h1{color:#7dd3fc;font-size:28px;margin:0 0 8px}
+  .tag{display:inline-block;background:#12233f;color:#7dd3fc;border:1px solid #1e3a5f;border-radius:999px;padding:2px 12px;font-size:13px;margin-bottom:18px}
+  .card{background:#0d1729;border:1px solid #1c2b45;border-radius:14px;padding:18px 20px;margin:14px 0}
+  a{color:#7dd3fc}
+  code{background:#12233f;border-radius:6px;padding:1px 6px;direction:ltr;display:inline-block}
+  ul{padding-inline-start:22px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="tag">Becetti Web · صفحة مستضافة داخل الشبكة</span>
+  <h1>أهلاً بك في Becetti Internet</h1>
+  <p>وصلت هذه الصفحة إليك عبر شبكة FUNP فقط — بدون أي اتصال بالإنترنت العام، وبدون DNS تقليدي. الاسم <code>welcome.becetti</code> حُلَّ من سجل أسماء موقّع داخل الشبكة، والصفحة قادمة من عقدة أخرى عبر مسار متعدد القفزات مشفّر.</p>
+  <div class="card">
+    <strong>كيف تعمل؟</strong>
+    <ul>
+      <li><b>BNS:</b> سجل اسم موقّع بمفتاح Ed25519 الخاص بمالك الموقع، يُنشر داخل الشبكة.</li>
+      <li><b>Becetti Web:</b> خدمة <code>web.get</code> تُقدّم الملفات من العقدة المضيفة إلى أي عقدة أخرى.</li>
+      <li><b>التوجيه:</b> Dijkstra على أوزان RTT، مع إعادة توجيه موقّعة لكل قفزة.</li>
+      <li><b>الاكتشاف:</b> إعلانات UDP على الشبكة المحلية تجد العقد تلقائياً.</li>
+    </ul>
+  </div>
+  <p><a href="/about.html">من نحن؟</a> · <a href="/go-becetti">جرّب التصفح عبر الشبكة</a></p>
+</div>
+</body>
+</html>

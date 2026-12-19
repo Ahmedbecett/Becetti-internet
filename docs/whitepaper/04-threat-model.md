@@ -102,8 +102,25 @@ These are real gaps, stated deliberately:
 9. **Android**: the Kotlin shell speaks HTTP to a local daemon around usb/loopback
    and does not yet implement FUNP natively in Kotlin.
 10. **Transport is TCP/WebSocket**: no UDP/QUIC, no NAT traversal (hole
-    punching), no relay fallback yet — nodes need a reachable address or a
-    forwarder.
+    punching) and relay/rendezvous helpers are implemented. **Limits:** the
+    punch logic is a coordination layer that hands out peer-observed
+    endpoints; whether a direct link succeeds depends on the NAT types
+    involved (symmetric NAT still needs the `relay.send` fallback). On a real
+    network this has not been field-tested in this environment.
+  - **LAN discovery** (`discovery.mjs`) is unauthenticated UDP: any host on
+    the local network can send a beacon and cause a peering attempt. Beacons
+    are restricted to private/loopback source addresses and peering is pinned
+    to the announced nodeId, so an imposter cannot hijack an existing node's
+    identity — but an attacker can cause connection churn (DoS). LAN
+    discovery is therefore opt-out (`--no-discovery`).
+  - **BNS** name records are first-come: there is no global consensus on who
+    owns a name first. A higher-`seq` signed record from a *different* key
+    replaces the local view and is flagged as a conflict. Names are
+    self-certifying only when no record is used (`<base32>.<tld>`).
+  - **Becetti Web** serves static files with path traversal and symlink
+    escape blocked; there is no in-mesh TLS because link-layer Noise XX
+    already encrypts every hop. Hosted content is not authenticated to third
+    parties beyond the name record's binding to the host nodeId.
 
 ## 5. Test evidence
 
@@ -121,7 +138,15 @@ These are real gaps, stated deliberately:
 - `packages/funp-core/test/gateway.test.mjs` — end-to-end gateway over mesh,
   allowlist, SSRF, rate limit, portal HTTP/proxy.
 
-Run: `npm test` (root) — 45 tests, all passing.
+- `packages/funp-core/test/names.test.mjs` — BNS canonical names, base32
+  self-certifying names, record signing/tamper, registry seq/conflict rules,
+  Becetti URL parsing, path-traversal/symlink-escape blocking, SiteHost MIME.
+- `packages/funp-core/test/own-internet.test.mjs` — BNS + Becetti Web over a
+  3-node chain (`fetchAny('alice.becetti/...')`), name-record impersonation
+  rejection, gateway response cache, multi-gateway failover, LAN discovery
+  over real UDP sockets, rendezvous coordination.
+
+Run: `npm test` (root) — 58 tests, all passing.
 
 ## 6. Recommendations before any real deployment
 

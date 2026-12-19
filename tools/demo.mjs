@@ -16,7 +16,9 @@
  *   node tools/demo.mjs [--ui-port 5173] [--host 0.0.0.0]
  */
 import http from 'node:http';
-import { MeshNode, Gateway, Identity, createLogger } from '@becetti/funp-core';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MeshNode, Gateway, Identity, SiteHost, LanDiscovery, createNameRecord, createLogger } from '@becetti/funp-core';
 import { createUiServer } from '../packages/cli/src/ui-server.mjs';
 
 const args = process.argv.slice(2);
@@ -29,6 +31,8 @@ const HOST = arg('host', '0.0.0.0');
 
 const log = createLogger('demo', { level: arg('log', 'warn') });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DEMO_SITE = arg('site-dir', path.resolve(here, '../apps/demo-site'));
 
 // 1) mock internet
 const mock = http.createServer((req, res) => {
@@ -82,10 +86,31 @@ const user = new MeshNode({ identity: Identity.fromSeed(Buffer.alloc(32, 3), 'de
 await user.start({ host: '127.0.0.1', port: 0 });
 user.addPeer(`127.0.0.1:${transit.listeningPort}`, { autoReconnect: true });
 
+// 5) Becetti Web: the transit node hosts a static site (`welcome.becetti`).
+//    The name record is signed by the transit node's identity and published on
+//    the mesh; the user node resolves it and fetches pages in-mesh — no public
+//    internet involved.
+const siteHost = new SiteHost({ node: transit, sites: { welcome: { root: DEMO_SITE, title: 'Becetti Internet demo site' } } });
+const welcomeRecord = createNameRecord(transit.identity, { name: 'welcome', site: 'welcome', services: ['web'], seq: 1 });
+await sleep(1200); // let the transit <-> gateway link establish first
+await transit.publishName(welcomeRecord);
+
+// 6) LAN discovery (UDP multicast). It is harmless in a container; on a real
+//    LAN it lets other Becetti nodes find these nodes automatically.
+const discovery = new LanDiscovery({
+  nodeId: user.nodeId,
+  name: user.name,
+  getPort: () => user.listeningPort,
+  isLinked: (id) => user.links.has(id),
+  onPeer: (peer) => user.addPeer(`ws://${peer.host}:${peer.port}`, { pinNodeId: peer.nodeId, autoReconnect: true }),
+  logger: log,
+});
+await discovery.start().catch(() => {});
+
 // helpful alias for the browser: "http://site.example:8080/x" isn't reachable from
 // the browser tab, so /api/fetch accepts a demo shortcut URL "http://site.example/..."
 // (gateway rewrites site.example -> 127.0.0.1:8080 only in this demo process).
-const ui = await createUiServer({ node: user, host: HOST, port: UI_PORT });
+const ui = await createUiServer({ node: user, host: HOST, port: UI_PORT, discovery, siteHost });
 
 await sleep(1800);
 const st = user.status();
@@ -93,10 +118,13 @@ console.log(`\nBecetti Internet DEMO running`);
 console.log(`  gateway : ${gw.nodeId.slice(0, 8)}…  (mock internet on 127.0.0.1:8080)`);
 console.log(`  transit : ${transit.nodeId.slice(0, 8)}…`);
 console.log(`  user    : ${user.nodeId.slice(0, 8)}…  links=${st.links.length} nodes=${st.topology.nodes.length} gateways=${st.gateways.length}`);
-console.log(`  UI      : http://${HOST}:${ui.port}   (try  http://site.example:8080/news  in the browser tab, or http://127.0.0.1:8080/news)\n`);
+console.log(`  site    : welcome.becetti hosted on ${transit.nodeId.slice(0, 8)}…  (in-mesh Becetti Web)`);
+console.log(`  UI      : http://${HOST}:${ui.port}   (try  welcome.becetti  or  http://site.example:8080/news  in the browser tab)\n`);
 
 const shutdown = async () => {
   await ui.close().catch(() => {});
+  discovery.stop();
+  siteHost.close();
   await user.stop().catch(() => {});
   await transit.stop().catch(() => {});
   await gw.stop().catch(() => {});

@@ -27,6 +27,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="mesh" role="tab">الشبكة</button>
     <button class="tab" data-tab="browser" role="tab">المتصفح</button>
+    <button class="tab" data-tab="own" role="tab">شبكتنا</button>
     <button class="tab" data-tab="peers" role="tab">العقد</button>
     <button class="tab" data-tab="about" role="tab">حول</button>
   </nav>
@@ -71,11 +72,11 @@
     <section id="tab-browser" class="tab-panel">
       <div class="card">
         <div class="browser-bar">
-          <input id="url-input" type="text" dir="ltr" placeholder="https://example.com" value="https://example.com" />
+          <input id="url-input" type="text" dir="ltr" placeholder="welcome.becetti  أو  https://example.com" value="welcome.becetti" />
           <button id="go-btn" class="btn btn-primary">اذهب</button>
         </div>
         <div class="muted small" id="browser-note">
-          يتم جلب الصفحة عبر بوابة داخل شبكة FUNP. البوابة تطبّق سياستها: قائمة المضيفين المسموحين، حدود الحجم، الحماية من الوصول للعناوين الداخلية.
+          اكتب <b>اسم.becetti</b> لفتح موقع مستضاف داخل الشبكة (Becetti Web) بدون إنترنت عام — أو <b>https://…</b> للخروج عبر بوابة FUNP. البوابة تطبّق سياستها: المضيفون المسموحون، حدود الحجم، الحماية من العناوين الداخلية.
         </div>
         <div id="browser-status" class="browser-status"></div>
         <iframe id="browser-frame" class="browser-frame" sandbox="allow-same-origin allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>
@@ -85,6 +86,25 @@
         <h3>توفير البيانات</h3>
         <div class="muted small">ملخص آخر عملية جلب: الحجم الأصلي مقابل الحجم المنقول، والتقنيات المطبّقة.</div>
         <dl class="kv" id="savings-info"></dl>
+      </div>
+    </section>
+
+    <!-- ===== Our internet: BNS + Becetti Web + discovery ===== -->
+    <section id="tab-own" class="tab-panel">
+      <div class="card">
+        <h3>أسماء BNS المعروفة</h3>
+        <div class="muted small">سجلات أسماء موقّعة بمفاتيح أصحابها، تُنشر داخل الشبكة. اضغط على اسم لفتحه في المتصفح الداخلي.</div>
+        <div id="bns-names" class="list muted">لا توجد سجلات أسماء معروفة بعد.</div>
+      </div>
+      <div class="card">
+        <h3>الاستضافة داخل الشبكة (Becetti Web)</h3>
+        <div id="sites-list" class="list muted">—</div>
+        <div class="muted small">أي عقدة تستطيع استضافة مجلد ثابت عبر <span class="mono">--site DIR</span> وخدمة <span class="mono">web.get</span>؛ الاسم يُنشر عبر <span class="mono">becetti names publish</span> أو من <span class="mono">/api/names</span>.</div>
+      </div>
+      <div class="card">
+        <h3>الاكتشاف التلقائي على الشبكة المحلية</h3>
+        <div id="discovery-info" class="muted small">—</div>
+        <div class="muted small">عقد FUNP على نفس الشبكة المحلية تجد بعضها تلقائياً عبر إعلانات UDP (مجموعة 239.255.66.66:46656) — دون إدخال عناوين يدوياً.</div>
       </div>
     </section>
 

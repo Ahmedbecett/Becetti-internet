@@ -1,7 +1,7 @@
 /**
  * @becetti/funp-core — public entry point.
  */
-export { MeshNode, NoRouteError, RequestTimeoutError, localAddresses } from './engine.mjs';
+export { MeshNode, NoRouteError, RequestTimeoutError, localAddresses, parseBecettiUrl } from './engine.mjs';
 export { Gateway, DEFAULT_GATEWAY_POLICY, createGateway } from './gateway.mjs';
 export { Identity, canonicalJSON, verifyByNodeId } from './identity.mjs';
 export { SecureLink, LinkError, makeBinding, verifyBinding, bindingMessage } from './link.mjs';
@@ -19,6 +19,19 @@ export {
   MAX_PACKET_BYTES,
 } from './packet.mjs';
 export { Topology } from './topology.mjs';
+export { LanDiscovery, DISCOVERY_GROUP, DISCOVERY_PORT, DISCOVERY_MAGIC } from './discovery.mjs';
+export {
+  NameRegistry,
+  createNameRecord,
+  validateNameRecord,
+  canonicalName,
+  selfCertifyingName,
+  base32,
+  BNS_TLDS,
+  BNS_PRIMARY_TLD,
+} from './names.mjs';
+export { SiteHost, sanitizeSitePath, MIME_TYPES, WEB_MAX_FILE_BYTES } from './webhost.mjs';
+export { Rendezvous, Relay, RENDEZVOUS_SERVICE, RELAY_SERVICE } from './relay.mjs';
 export { WsNetwork, BrowserNetwork, normalizeWsUrl } from './network.mjs';
 export { encodeFrame, FrameDecoder, FrameError, encodeLP, LPDecoder } from './frame.mjs';
 export { fetchUrl, resolvePublic, HttpFetchError } from './httpfetch.mjs';
