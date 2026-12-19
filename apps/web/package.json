@@ -1,0 +1,11 @@
+{
+  "name": "@becetti/web-ui",
+  "version": "0.1.0",
+  "description": "Becetti Internet web UI (mesh dashboard + browser + peers)",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node serve.mjs"
+  }
+}
