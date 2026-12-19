@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- INTERNET: to talk to the local FUNP daemon (127.0.0.1) and to fetch pages through it -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher_becetti"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Becetti"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".BrowserActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
+            android:name=".PeersActivity"
+            android:exported="false" />
+
+        <!--
+          NOTE (honest scope): the Android app is a *client* of a FUNP node.
+          In v0 the node runs on a computer (becetti daemon) reachable at
+          127.0.0.1:46657 over `adb forward tcp:46657 tcp:46657`, or on the LAN.
+          A native Kotlin FUNP engine (Noise + mesh) is on the roadmap; until
+          then this app does NOT pretend to be a standalone mesh node.
+        -->
+    </application>
+</manifest>

@@ -1,0 +1,13 @@
+{
+  "name": "@becetti/becetti-cli",
+  "version": "0.1.0",
+  "description": "Becetti Internet CLI — run a FUNP node, a gateway, a local mesh daemon",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "becetti": "./bin/becetti.mjs"
+  },
+  "dependencies": {
+    "@becetti/funp-core": "0.1.0"
+  }
+}

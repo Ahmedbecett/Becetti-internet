@@ -1,0 +1,54 @@
+{
+  "name": "@becetti/desktop",
+  "version": "0.1.0",
+  "description": "Becetti Internet — desktop shell (Windows 10/11, Linux, macOS) embedding a local FUNP node",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "start:no-sandbox": "electron --no-sandbox .",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "@becetti/funp-core": "0.1.0"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0"
+  },
+  "build": {
+    "appId": "internet.becetti.desktop",
+    "productName": "Becetti Internet",
+    "files": [
+      "src/**/*",
+      "web/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../apps/web",
+        "to": "web"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Network"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.utilities"
+    }
+  }
+}
