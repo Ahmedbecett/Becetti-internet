@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>58 tests passing</code> · <code>R&amp;D prototype</code>
+  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>64 tests passing</code> · <code>R&amp;D prototype</code>
 </p>
 
 ---
@@ -53,11 +53,12 @@
 
 | المكوّن | الحالة | ملاحظات |
 |---|---|---|
-| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (58 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF, **BNS, Becetti Web, LAN discovery, rendezvous/relay, cache, multi-gateway** |
+| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (64 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF, **BNS, Becetti Web, LAN discovery, rendezvous/relay, cache, multi-gateway** |
 | CLI (`packages/cli`) | ✅ **يعمل** | `node`, `gateway`, `daemon`, `relay`, `names` (publish/resolve/list), `info` |
-| API محلي + SSE + Web UI (`apps/web`) | ✅ **يعمل** | لوحة الشبكة، متصفح عبر البوابة + أسماء BNS، «شبكتنا» (أسماء/استضافة/اكتشاف)، إدارة العقد |
+| API محلي + SSE + Web UI (`apps/web`) | ✅ **يعمل** | لوحة الشبكة، متصفح عبر البوابة + أسماء BNS، **«البوابات»** (صحة/تحميل/فحص/قياس/اختيار)، «شبكتنا» (أسماء/استضافة/اكتشاف)، إدارة العقد |
+| **توزيع البوابات + التحويل عند التعطل** | ✅ **منفّذ ومختبَر** | اختيار حسب الصحة/التحميل/الكلفة، فحص RTT حقيقي، إسقاط سريع للبوابة الميتة، **تحويل مقيس 16–21 ms** (`tools/pilot.mjs`) |
 | تطبيق سطح المكتب (`apps/desktop`) | 🟡 كود Electron جاهز | لم يُشغَّل هنا (لا شاشة في بيئة البناء) — شغّله على جهازك: `npm run start:no-sandbox -w @becetti/desktop` |
-| تطبيق أندرويد (`apps/android`) | 🟡 كود Kotlin كامل | يحتاج Android Studio للبناء — **غلاف** يتصل بعقدة محلية عبر API (ليس محرك FUNP أصلي بعد) |
+| تطبيق أندرويد (`apps/android`) | ✅ **APK مبني وموقّع** (`apps/android/Becetti-Internet.apk`, ~84 KB) + 🟡 لم يُشغَّل على هاتف | `./build-apk.sh` يبني بلا Android Studio/Gradle/SDK (kotlinc + aapt2 + R8 + apksigner). `apksigner verify` v2 = true، `aapt2 dump badging` package `internet.becetti.app` v0.3.0، 23/23 اختبار أسماء على JVM. **غلاف** يتصل بعقدة محلية عبر API (ليس محرك FUNP أصلي بعد) |
 | Docker (`deploy/`) | 🟡 ملفات جاهزة | لم تُبنَ هنا (لا Docker في البيئة) |
 | قياسات (`tools/benchmark.mjs`) | ✅ **أرقام حقيقية** | انظر `docs/research/04-results.md` |
 | مواصفة البروتوكول | ✅ `docs/whitepaper/02-funp-spec.md` | قابلة للتنفيذ بلغات أخرى |
@@ -85,12 +86,21 @@
 # 1) تثبيت
 npm install
 
-# 2) الاختبارات (58 اختباراً حقيقياً: تشفير، توجيه، بوابة، SSRF، أسماء، استضافة، اكتشاف، كاش)
+# 2) الاختبارات (64 اختباراً حقيقياً: تشفير، توجيه، بوابة، SSRF، أسماء، استضافة، اكتشاف، كاش)
 npm test
 
-# 3) شبكة تجريبية محلية: 5 عقد + بوابة وهمية + واجهات ويب
+# 3) تجربة التوزيع: 5 بوابات + 2 محطة + مركز + قياس كامل (7 فحوص)
+node tools/pilot.mjs --gateways 5 --stations 2 --requests 40 --json pilot.json
+
+# 4) شبكة تجريبية محلية: 5 عقد + بوابة وهمية + واجهات ويب
 node tools/sim.mjs --nodes 5 --gateway
 #   ثم افتح http://127.0.0.1:42000  (أي عقدة) وجرّب:  http://site.example:8080/
+
+# 5) تطبيق أندرويد: ابنِ الـ APK من داخل المستودع (بلا Android Studio/Gradle/SDK)
+cd apps/android && ./build-apk.sh           # ← Becetti-Internet.apk (موقّع، ~84 KB)
+./test/run-tests.sh                         # 23/23 اختبار لمنطق الأسماء (JVM عادي)
+adb install -r Becetti-Internet.apk         # على هاتف USB debugging مفعّل
+adb forward tcp:46657 tcp:46657             # ← التطبيق يتصل بـ http://127.0.0.1:46657
 ```
 
 ### تشغيل يدوي: بوابة + عقدة (جهازان)
@@ -119,7 +129,7 @@ node packages/cli/bin/becetti.mjs node --listen 0.0.0.0:46656 --peers ip1:46656,
 
 ## ما الذي يجعله «حقيقياً» وليس وهماً؟
 
-1. **كل شيء مُختبَر**: 58 اختباراً آلياً تغطي التشفير (Ed25519/X25519/ChaCha20-Poly1305/HKDF)،
+1. **كل شيء مُختبَر**: 64 اختباراً آلياً تغطي التشفير (Ed25519/X25519/ChaCha20-Poly1305/HKDF)،
    مصافحة Noise XX (بما فيها هجمات MITM والتزوير)، توقيع الحزم للمصدر ولكل قفزة، تعدد القفزات،
    الشفاء الذاتي عند قطع الروابط، إعادة الاتصال، حماية SSRF على البوابة، حدود المعدل،
    سجلات BNS الموقّعة ومقاومة الانتحال، استضافة المواقع وحماية المسارات، الاكتشاف التلقائي عبر UDP،
@@ -127,9 +137,12 @@ node packages/cli/bin/becetti.mjs node --listen 0.0.0.0:46656 --peers ip1:46656,
 2. **أرقام قياس مُعلنة**: `node tools/benchmark.mjs` — انظر `docs/research/04-results.md`
    (مثلاً: 20 عقدة تتقارب في ~1.5–2.6 ثانية، 3 قفزات: 5.3ms p50، 0% فشل).
 3. **مواصفة بروتوكول مكتوبة**: `docs/whitepaper/02-funp-spec.md` — يمكن لأي مطور تنفيذها بلغة أخرى.
-4. **حدود معلنة**: `docs/whitepaper/04-threat-model.md` و`docs/research/02-legal-constraints.md`
+4. **تجربة قابلة للقياس**: `node tools/pilot.mjs` يشغّل 5 بوابات + مركز + محطتين ويختبر 7 أمور:
+   ربط البوابات، اتصال عقدتين، نقل بيانات، توجيه عبر بوابة، **التحويل عند إيقاف بوابة (16–21 ms)**،
+   السرعة/التأخير/الاستقرار، وإضافة عقدة جديدة بلا إعادة بناء — ويطبع تقرير JSON.
+5. **حدود معلنة**: `docs/whitepaper/04-threat-model.md` و`docs/research/02-legal-constraints.md`
    و`docs/research/03-economics.md` تشرح ما ليس محمياً وما لا يفعله المشروع.
-5. **لا خداع**: لا يوجد في الكود أي آلية لكسر حماية Wi-Fi أو تجاوز فوترة أو انتحال هوية.
+6. **لا خداع**: لا يوجد في الكود أي آلية لكسر حماية Wi-Fi أو تجاوز فوترة أو انتحال هوية.
 
 ---
 
@@ -156,7 +169,7 @@ node packages/cli/bin/becetti.mjs node --listen 0.0.0.0:46656 --peers ip1:46656,
 ## المستودع
 
 ```
-packages/funp-core/   نواة البروتوكول (المحرك، التشفير، الحزم، البوابة، SSRF، BNS، الاستضافة، الاكتشاف، الـ relay) + 58 اختباراً
+packages/funp-core/   نواة البروتوكول (المحرك، التشفير، الحزم، البوابة، SSRF، BNS، الاستضافة، الاكتشاف، الـ relay) + 64 اختباراً
 packages/cli/         أداة becetti (node/gateway/daemon/info) + الـ API المحلي + خادم الواجهة
 apps/web/             واجهة الويب (RTL عربية): لوحة الشبكة، متصفح عبر البوابة، العقد
 apps/desktop/         تطبيق Electron (Windows/Linux/macOS)
@@ -171,11 +184,12 @@ docs/research/        01-landscape، 02-legal-constraints، 03-economics، 04-re
 
 | الأمر | ماذا يفعل |
 |---|---|
-| `npm test` | كل الاختبارات (58) |
+| `npm test` | كل الاختبارات (64) |
 | `npm run bench` | قياسات حقيقية (زمن مصافحة، قفزات، 20 عقدة، بوابة) |
 | `npm run node -- ...` | تشغيل عقدة |
 | `npm run gateway -- ...` | تشغيل بوابة |
 | `npm run sim -- --nodes 5 --gateway` | شبكة تجريبية + واجهات ويب |
+| `npm run pilot -- --gateways 5 --stations 2` | **تجربة FREEWEB**: توزيع 5 بوابات + قياس + تحويل عند التعطل + تقرير JSON |
 
 ## الترخيص
 Apache-2.0 (مقترح — يجب إقراره من صاحب المشروع).

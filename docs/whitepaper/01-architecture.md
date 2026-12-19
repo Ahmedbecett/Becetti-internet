@@ -65,7 +65,7 @@ Becetti Internet مشروع لبناء **طبقة اتصال موزّعة** فو
 
 | المكوّن | المسار | الحالة |
 |---|---|---|
-| نواة البروتوكول | `packages/funp-core/src/` | ✅ منفّذ ومختبَر (58 اختباراً) |
+| نواة البروتوكول | `packages/funp-core/src/` | ✅ منفّذ ومختبَر (64 اختباراً) |
 | البوابة + حماية SSRF | `packages/funp-core/src/gateway.mjs`, `httpfetch.mjs`, `http-server.mjs` | ✅ منفّذ ومختبَر |
 | CLI | `packages/cli/bin/becetti.mjs` | ✅ يعمل (جرّب: `node packages/cli/bin/becetti.mjs info`) |
 | API محلي + SSE | `packages/cli/src/daemon.mjs` | ✅ يعمل |
@@ -78,6 +78,9 @@ Becetti Internet مشروع لبناء **طبقة اتصال موزّعة** فو
 | **اكتشاف LAN التلقائي** | `packages/funp-core/src/discovery.mjs` | ✅ منفّذ ومختبَر (UDP multicast + beacon موقّع بالهوية على مستوى الرابط لاحقاً) |
 | **rendezvous / relay (NAT)** | `packages/funp-core/src/relay.mjs` | ✅ منطق التنسيق مختبَر؛ الاختراق الميداني لم يُقَس |
 | **كاش البوابة + تعدد البوابات** | `packages/funp-core/src/gateway.mjs`, `engine.mjs` | ✅ منفّذ ومختبَر |
+| **إدارة البوابات (صحة/تحميل/فحص/تحويل)** | `engine.mjs` (`gatewayDescriptions`, `probeGateways`, `_failPendingVia`), `topology.mjs` | ✅ منفّذ ومختبَر (تحويل ≤ 21 ms) |
+| **تجربة التوزيع القابلة للقياس** | `tools/pilot.mjs` | ✅ 7 فحوص ناجحة، تقرير JSON |
+| **لوحة تحكم البوابات** | `apps/web/` (تبويب «البوابات») + `daemon.mjs` | ✅ تعمل |
 
 ---
 

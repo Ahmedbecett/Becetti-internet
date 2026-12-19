@@ -27,6 +27,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="mesh" role="tab">الشبكة</button>
     <button class="tab" data-tab="browser" role="tab">المتصفح</button>
+    <button class="tab" data-tab="gateways" role="tab">البوابات</button>
     <button class="tab" data-tab="own" role="tab">شبكتنا</button>
     <button class="tab" data-tab="peers" role="tab">العقد</button>
     <button class="tab" data-tab="about" role="tab">حول</button>
@@ -86,6 +87,24 @@
         <h3>توفير البيانات</h3>
         <div class="muted small">ملخص آخر عملية جلب: الحجم الأصلي مقابل الحجم المنقول، والتقنيات المطبّقة.</div>
         <dl class="kv" id="savings-info"></dl>
+      </div>
+    </section>
+
+    <!-- ===== Gateways: internet redistribution control panel ===== -->
+    <section id="tab-gateways" class="tab-panel">
+      <div class="card">
+        <h3>بوابات الإنترنت في الشبكة</h3>
+        <div class="muted small">كل صف = بوابة مصرّح بها. <b>الصحة</b> من إعلان البوابة نفسها، <b>التحميل</b> عدد الطلبات الجارية لديها، <b>الكلفة</b> = وزن المسار داخل الشبكة. الشبكة تختار الأفضل تلقائياً وتتحول لغيرها عند الفشل.</div>
+        <div class="gw-actions">
+          <button id="gw-probe" class="btn btn-primary">فحص كل البوابات (RTT)</button>
+          <button id="gw-test-best" class="btn btn-ghost">قياس جلب عبر الأفضل</button>
+        </div>
+        <div id="gw-probe-result" class="muted small"></div>
+        <div id="gw-table" class="gw-table muted">لا توجد بوابات معروفة بعد.</div>
+      </div>
+      <div class="card">
+        <h3>ملخص الجلب الأخير</h3>
+        <dl class="kv" id="gw-last"></dl>
       </div>
     </section>
 
