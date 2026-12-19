@@ -4,3 +4,6 @@ local.properties
 *.iml
 .idea/
 captures/
+
+# downloaded build toolchain (jdk4py, kotlinc, minapk, aapt2)
+.toolchain/
