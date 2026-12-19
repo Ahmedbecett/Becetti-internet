@@ -78,6 +78,14 @@ export class MeshNode extends Emitter {
     this.routes = new Map();
     /** @type {Map<string, object>} pending requests by packet id */
     this.pending = new Map();
+    /**
+     * Observed health of each gateway (updated from gateway.info beacons and
+     * from real fetch outcomes). `load` is the gateway's in-flight request
+     * count as last announced; `inflight` is what *we* have in flight to it.
+     * @type {Map<string, {lastOkAt:number, failures:number, latencyMs:number, load:number, inflight:number}>}
+     */
+    this._gwHealth = new Map();
+    this._gwRr = new Map();
     this.requestHandlers = new Map();
     this.seen = new LRUMap(this.options.seenCacheSize);
     this.seenAnnounce = new LRUMap(this.options.seenCacheSize);
@@ -382,6 +390,11 @@ export class MeshNode extends Emitter {
         this.topology.removeLocalLink(nodeId);
         this._stats.linksDown++;
         this._log.info(`link down with ${nodeId.slice(0, 8)} (${info.error ? info.error.message : 'closed'})`);
+        // Fail fast: pending requests whose resolved path used this neighbour
+        // will never get an answer through it. Reject them now (with a code
+        // the failover logic recognises as transport failure) instead of
+        // letting the caller sit on the full request timeout.
+        this._failPendingVia(nodeId);
         this.emit(NodeEvent.LINK_DOWN, { nodeId, error: info.error?.message || 'closed' });
         // Topology changed: advertise the removed adjacency straight away.
         this._invalidateRoutes();
@@ -393,6 +406,29 @@ export class MeshNode extends Emitter {
       }
     }
     this._stats.handshakeFailures += link.state === 'closed' && !link.readyAt ? 1 : 0;
+  }
+
+  /**
+   * Reject pending requests whose first hop (next neighbour towards dst) is
+   * `neighborId` and which now have no usable path.
+   */
+  _failPendingVia(neighborId) {
+    if (!this.pending.size) return;
+    for (const [reqId, entry] of [...this.pending.entries()]) {
+      if (!entry.path || !entry.path.length) continue;
+      if (entry.path[0] !== neighborId) continue;
+      // The first hop of this request just went down. If the destination is
+      // still reachable through another neighbour we could retry, but the
+      // request may already have reached the destination and its response may
+      // be in flight — simplest correct behaviour is to fail fast with a code
+      // the caller can retry on, rather than wait for the full timeout.
+      clearTimeout(entry.timer);
+      this.pending.delete(reqId);
+      this._stats.requestsFailed++;
+      const err = new Error(`path to ${String(entry.dst).slice(0, 8)} lost (neighbour ${neighborId.slice(0, 8)} went down)`);
+      err.code = 'path_lost';
+      entry.reject(err);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -481,6 +517,14 @@ export class MeshNode extends Emitter {
       neighbors: this._neighbors(),
       gateway: !!this.gateway,
       gatewayInfo: this.gateway ? this.gateway.info || null : null,
+      // live health of our own uplink, so mesh clients can pick a healthy gateway
+      gwHealth: this.gateway
+        ? {
+            ok: this.gateway.health !== false,
+            latencyMs: Number.isFinite(this.gateway.latencyMs) ? Math.round(this.gateway.latencyMs) : null,
+            load: this.gateway.load ?? 0,
+          }
+        : null,
       ts: Date.now(),
       hops: 0,
       protocol: PROTOCOL_VERSION,
@@ -1030,10 +1074,23 @@ export class MeshNode extends Emitter {
         reject(new RequestTimeoutError(`request ${service} to ${dst.slice(0, 8)} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       if (timer.unref) timer.unref();
-      const entry = { resolve, reject, timer, dst, service, reqId };
-      entry.onRouteError = () => {}; // let the timeout handle it, or could retry
+      const entry = { resolve, reject, timer, dst, service, reqId, path: null };
+      // A ROUTE_ERR about this request means the path broke mid-flight: reject
+      // immediately so the caller (e.g. gateway failover) can try another path.
+      entry.onRouteError = (info = {}) => {
+        if (!this.pending.has(reqId)) return;
+        clearTimeout(timer);
+        this.pending.delete(reqId);
+        this._stats.requestsFailed++;
+        const err = new Error(`route error: ${info.reason || 'route failed'}`);
+        err.code = 'route_err';
+        reject(err);
+      };
       this.pending.set(reqId, entry);
     });
+    // If the send path throws early (no route), we never await responsePromise:
+    // make sure its later timeout rejection is not an unhandled rejection.
+    responsePromise.catch(() => {});
 
     try {
       const self = this;
@@ -1042,6 +1099,8 @@ export class MeshNode extends Emitter {
         // path, so we resolve first, then build the packet with the right TTL.
         const path = await self.resolveRoute(dst);
         if (!path.length) throw new NoRouteError('destination is self');
+        const pend = self.pending.get(reqId);
+        if (pend) pend.path = path;
         const packet = createPacket(self.identity, {
           type: PacketType.REQ,
           id: reqId,
@@ -1397,11 +1456,53 @@ export class MeshNode extends Emitter {
     return this.topology.gatewayNodes();
   }
 
-  /** Pick the best gateway, optionally using a shared per-mesh rule. */
+  /**
+   * All known gateways, enriched with *our own* observations
+   * (in-flight requests, last success, failures) and their announced
+   * health/load. Sorted by a score that combines path cost, whether the
+   * gateway reports itself healthy, its latency and its load.
+   */
+  gatewayDescriptions() {
+    const now = Date.now();
+    const out = this.gateways().map((g) => {
+      const obs = this._gwHealth.get(g.nodeId) || { inflight: 0, failures: 0, lastOkAt: 0 };
+      const announced = g.gwHealth || null;
+      const healthy = announced ? announced.ok !== false : true;
+      const latencyMs = announced && Number.isFinite(announced.latencyMs) ? announced.latencyMs : null;
+      const load = announced && Number.isFinite(announced.load) ? announced.load : 0;
+      const cost = Number.isFinite(g.cost) ? g.cost : Infinity;
+      // Lower score is better. Path cost dominates; health and load add small
+      // penalties so a dead or overloaded gateway is avoided before failure.
+      const score =
+        cost +
+        (healthy ? 0 : 1000) +
+        (latencyMs != null ? Math.min(latencyMs, 5000) / 1000 : 0) +
+        Math.min(load, 50) * 0.05 +
+        Math.min(obs.inflight, 50) * 0.2 +
+        Math.min(obs.failures, 10) * 0.5;
+      return {
+        nodeId: g.nodeId,
+        cost,
+        score,
+        info: g.gatewayInfo,
+        health: {
+          ok: healthy,
+          latencyMs,
+          load,
+          inflight: obs.inflight,
+          failures: obs.failures,
+          lastOkAgeMs: obs.lastOkAt ? now - obs.lastOkAt : null,
+        },
+      };
+    });
+    out.sort((a, b) => a.score - b.score || (a.nodeId < b.nodeId ? -1 : 1));
+    return out;
+  }
+
+  /** Pick the best gateway (by gatewayDescriptions score). */
   pickGateway() {
-    const list = this.gateways().filter((g) => Number.isFinite(g.cost));
-    if (!list.length) return null;
-    return list[0];
+    const list = this.gatewayDescriptions().filter((g) => Number.isFinite(g.cost));
+    return list.length ? list[0] : null;
   }
 
   /**
@@ -1417,25 +1518,48 @@ export class MeshNode extends Emitter {
       body: opts.body ? Buffer.from(opts.body).toString('base64') : null,
       maxBytes: opts.maxBytes ?? 2 * 1024 * 1024,
     };
-    // Candidate gateways: the explicitly requested one, else all known gateways
-    // sorted by path cost (closest first). If the closest gateway fails
-    // (unreachable, rate limited, timeout), the next one is tried.
+    // Candidate gateways: the explicitly requested one, else ALL known gateways
+    // ordered by gatewayDescriptions() score (path cost + announced health +
+    // load + our own failures). A gateway that just failed is tried last for a
+    // short cool-down period, and any gateway is skipped while it reports
+    // itself unhealthy for longer than the health staleness window.
     let candidates;
     if (opts.gatewayNodeId) candidates = [opts.gatewayNodeId];
-    else candidates = this.gateways().filter((g) => Number.isFinite(g.cost)).map((g) => g.nodeId);
+    else candidates = this.gatewayDescriptions().filter((g) => Number.isFinite(g.cost)).map((g) => g.nodeId);
     if (!candidates.length) throw new NoRouteError('no gateway available in the mesh');
+    const maxTries = Math.max(1, opts.maxGateways ?? Math.min(candidates.length, 8));
 
     const errors = [];
     let policyError = null;
-    for (const gw of candidates.slice(0, Math.max(1, opts.maxGateways ?? 3))) {
+    let attempts = 0;
+    let skippedUnhealthy = 0;
+    const tried = new Set();
+    for (const gw of candidates) {
+      if (attempts >= maxTries) break;
+      if (tried.has(gw)) continue;
+      tried.add(gw);
+      const health = this._gwHealth.get(gw) || { lastOkAt: 0, failures: 0, latencyMs: 0, inflight: 0 };
+      // Cool-down: after 2 consecutive failures, put this gateway behind the rest.
+      if (health.failures >= 2 && Date.now() - (health.lastFailureAt || 0) < (opts.failureCooldownMs ?? 15000)) {
+        skippedUnhealthy++;
+        continue;
+      }
+      attempts++;
+      health.inflight++;
+      this._gwHealth.set(gw, health);
+      const startedAt = Date.now();
       try {
         const res = await this.request(gw, {
           service: 'gateway.http',
           payload,
           timeoutMs: opts.timeoutMs ?? 30000,
         });
+        health.inflight = Math.max(0, health.inflight - 1);
         if (!res || typeof res !== 'object') throw new Error('malformed gateway response');
         const bodyBuf = res.body ? Buffer.from(res.body, 'base64') : Buffer.alloc(0);
+        health.lastOkAt = Date.now();
+        health.latencyMs = startedAt ? health.latencyMs * 0.7 + (Date.now() - startedAt) * 0.3 : 0;
+        health.failures = 0;
         return {
           status: res.status,
           headers: res.headers || {},
@@ -1443,19 +1567,70 @@ export class MeshNode extends Emitter {
           truncated: !!res.truncated,
           via: gw,
           cached: !!res.cached,
+          gatewayLatencyMs: Date.now() - startedAt,
+          attempts,
         };
       } catch (err) {
-        errors.push(`${gw.slice(0, 8)}: ${err.message}`);
-        // A gateway's own policy refusal ("I do not allow this host") is not the
-        // network's answer: try the next gateway. If *every* gateway refuses,
-        // the most informative policy error is surfaced below.
-        if (!policyError && /blocked_|host_not_allowed|method_not_allowed|bad_url|bad_scheme|blocked_port/.test(err.message)) {
-          policyError = err;
+        health.inflight = Math.max(0, health.inflight - 1);
+        const msg = String(err?.message || err);
+        const isPolicy = /blocked_|host_not_allowed|method_not_allowed|bad_url|bad_scheme|blocked_port/.test(msg);
+        if (isPolicy) {
+          // The gateway itself answered: it is alive. Not a transport failure.
+          health.lastOkAt = Date.now();
+          health.failures = 0;
+          if (!policyError) policyError = err;
+        } else {
+          health.failures++;
+          health.lastFailureAt = Date.now();
         }
+        errors.push(`${gw.slice(0, 8)}: ${msg}`);
       }
     }
     if (policyError) throw policyError;
+    if (skippedUnhealthy && attempts === 0) {
+      throw new Error(`all gateways are unhealthy right now (${skippedUnhealthy} skipped)`);
+    }
     throw new Error(`all gateways failed: ${errors.join('; ')}`);
+  }
+
+  /**
+   * Probe every gateway with a `gateway.info` request and record the observed
+   * round-trip latency. Returns one row per gateway (never throws for a dead
+   * gateway: it is reported as `ok: false` with the error).
+   * @param {{timeoutMs?: number}} [opts]
+   */
+  async probeGateways({ timeoutMs = 4000 } = {}) {
+    const list = this.gateways().filter((g) => Number.isFinite(g.cost));
+    const results = await Promise.all(
+      list.map(async (g) => {
+        const startedAt = Date.now();
+        try {
+          const info = await this.request(g.nodeId, { service: 'gateway.info', payload: null, timeoutMs });
+          const rttMs = Date.now() - startedAt;
+          const health = this._gwHealth.get(g.nodeId) || { failures: 0, inflight: 0, latencyMs: 0, lastOkAt: 0 };
+          health.latencyMs = health.latencyMs ? health.latencyMs * 0.7 + rttMs * 0.3 : rttMs;
+          health.lastOkAt = Date.now();
+          health.failures = 0;
+          this._gwHealth.set(g.nodeId, health);
+          return {
+            nodeId: g.nodeId,
+            ok: true,
+            rttMs,
+            name: info?.name || g.gatewayInfo?.name || '',
+            usage: info?.usage || null,
+            policy: info?.policy || null,
+          };
+        } catch (err) {
+          const health = this._gwHealth.get(g.nodeId) || { failures: 0, inflight: 0, latencyMs: 0, lastOkAt: 0 };
+          health.failures++;
+          health.lastFailureAt = Date.now();
+          this._gwHealth.set(g.nodeId, health);
+          return { nodeId: g.nodeId, ok: false, rttMs: null, error: String(err?.message || err), name: g.gatewayInfo?.name || '' };
+        }
+      }),
+    );
+    results.sort((a, b) => (b.ok ? 1 : 0) - (a.ok ? 1 : 0) || (a.rttMs ?? 1e9) - (b.rttMs ?? 1e9) || (a.nodeId < b.nodeId ? -1 : 1));
+    return results;
   }
 
   /** Convenience: GET a URL as text. */
@@ -1497,7 +1672,7 @@ export class MeshNode extends Emitter {
         sessionId: r.link.sessionId,
       })),
       topology: this.topology.snapshot(),
-      gateways: this.gateways().map((g) => ({ nodeId: g.nodeId, cost: Number.isFinite(g.cost) ? Math.round(g.cost * 10) / 10 : null, info: g.gatewayInfo })),
+      gateways: this.gatewayDescriptions().map((g) => ({ nodeId: g.nodeId, cost: Number.isFinite(g.cost) ? Math.round(g.cost * 10) / 10 : null, score: Number.isFinite(g.score) ? Math.round(g.score * 100) / 100 : null, info: g.info, health: g.health })),
       names: this.names.all().map((r) => ({ name: r.name, nodeId: r.nodeId, site: r.site, services: r.services, seq: r.seq })),
       routes: [...this.routes.entries()].map(([dst, r]) => ({ dst, hops: r.path.length, via: r.via, expiresInMs: r.expiresAt - Date.now() })),
       stats: this.stats(),

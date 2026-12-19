@@ -91,5 +91,30 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="إدارة العقد (Peers)" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingTop="18dp"
+            android:text="بوابات الإنترنت"
+            android:textColor="#E7EEFB"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/gatewaysText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="6dp"
+            android:paddingBottom="8dp"
+            android:text="—"
+            android:textColor="#8EA3C4"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/probeButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="فحص البوابات (RTT حقيقي)" />
     </LinearLayout>
 </ScrollView>

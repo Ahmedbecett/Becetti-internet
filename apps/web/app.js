@@ -93,6 +93,7 @@ async function refreshSites() {
 
 function renderStatus(st) {
   renderNames(st);
+  renderGateways(st);
   $('st-links').textContent = st.links.length;
   $('st-nodes').textContent = st.topology.nodes.length;
   $('st-gateways').textContent = st.gateways.length;
@@ -296,6 +297,134 @@ $('go-btn').addEventListener('click', go);
 urlInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') go();
 });
+
+// ---------- gateways tab (control panel) ----------
+let lastProbe = null;
+let lastTest = null;
+
+function renderGateways(st) {
+  const el = $('gw-table');
+  if (!el) return;
+  const gws = (st.gateways || []).slice().sort((a, b) => (a.score ?? 1e9) - (b.score ?? 1e9));
+  if (!gws.length) {
+    el.innerHTML = '<div class="muted">لم يتم اكتشاف أي بوابة. شغّل «becetti gateway» على جهاز متصل بالإنترنت وأضفه كعقدة.</div>';
+  } else {
+    el.innerHTML = gws
+      .map((g, i) => {
+        const h = g.health || {};
+        const ok = h.ok !== false;
+        const probe = lastProbe?.find((p) => p.nodeId === g.nodeId);
+        const name = g.info?.name || g.nodeId.slice(0, 8);
+        const policy = g.info?.allowedHostsPattern && g.info.allowedHostsPattern !== '*' ? `مضيفون: ${esc(g.info.allowedHostsPattern)}` : 'كل المضيفين';
+        return `<div class="gw-row ${i === 0 ? 'best' : ''}">
+          <span class="gw-dot ${ok ? 'ok' : 'bad'}" title="${ok ? 'سليمة' : 'غير سليمة'}"></span>
+          <span class="gw-name">${esc(name)}</span>
+          <span class="mono small">${esc(short(g.nodeId))}…</span>
+          ${i === 0 ? '<span class="tag ok">الأفضل حالياً</span>' : ''}
+          <span class="tag">كلفة ${g.cost != null ? Number(g.cost).toFixed(1) : '—'}</span>
+          <span class="tag">تحميل ${h.load ?? 0}${h.inflight ? ` · جارٍ ${h.inflight}` : ''}</span>
+          ${h.latencyMs != null ? `<span class="tag">${h.latencyMs} ms</span>` : ''}
+          ${probe ? `<span class="tag ${probe.ok ? 'ok' : 'bad'}">RTT ${probe.ok ? probe.rttMs + ' ms' : 'فشل'}</span>` : ''}
+          <span class="muted small">${policy}</span>
+          <span class="gw-meta">
+            <button class="btn btn-ghost btn-sm" data-gw-test="${esc(g.nodeId)}">اختبر</button>
+          </span>
+        </div>`;
+      })
+      .join('');
+  }
+  el.querySelectorAll('[data-gw-test]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      b.textContent = '…';
+      try {
+        const r = await fetch(api('/api/gateway/test'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ nodeId: b.dataset.gwTest, url: $('url-input')?.value?.trim()?.startsWith('http') ? $('url-input').value.trim() : undefined }),
+        });
+        const j = await r.json();
+        lastTest = j;
+        renderGwLast();
+        const tag = b.closest('.gw-row');
+        const old = tag?.querySelector('.gw-test-out');
+        if (old) old.remove();
+        if (tag) {
+          const span = document.createElement('span');
+          span.className = 'tag gw-test-out ' + (j.ok ? 'ok' : 'bad');
+          span.textContent = j.ok ? `${j.status} · ${fmtBytes(j.bytes)} · ${j.elapsedMs} ms${j.cached ? ' · كاش' : ''}` : 'فشل';
+          tag.appendChild(span);
+        }
+      } catch (e) {
+        lastTest = { ok: false, error: e.message };
+        renderGwLast();
+      } finally {
+        b.disabled = false;
+        b.textContent = 'اختبر';
+      }
+    }),
+  );
+  renderGwLast();
+}
+
+function renderGwLast() {
+  const el = $('gw-last');
+  if (!el) return;
+  if (!lastTest) {
+    el.innerHTML = '<dt>—</dt><dd>لم يُجرَ قياس بعد. اضغط «اختبر» بجانب أي بوابة.</dd>';
+    return;
+  }
+  el.innerHTML = [
+    ['النتيجة', lastTest.ok ? 'ناجح' : 'فاشل'],
+    ['العنوان', lastTest.url || '—'],
+    ['الحالة', lastTest.status ? 'HTTP ' + lastTest.status : '—'],
+    ['الحجم', lastTest.bytes != null ? fmtBytes(lastTest.bytes) : '—'],
+    ['الزمن', lastTest.elapsedMs != null ? lastTest.elapsedMs + ' ms' : '—'],
+    ['عبر البوابة', lastTest.via ? short(lastTest.via) + '…' : '—'],
+    lastTest.error ? ['الخطأ', lastTest.error] : ['من الكاش', lastTest.cached ? 'نعم' : 'لا'],
+  ]
+    .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`)
+    .join('');
+}
+
+if ($('gw-probe')) {
+  $('gw-probe').addEventListener('click', async () => {
+    const out = $('gw-probe-result');
+    out.textContent = 'جاري فحص كل البوابات…';
+    try {
+      const r = await fetch(api('/api/gateways/probe'), { method: 'POST' });
+      const j = await r.json();
+      lastProbe = j.gateways || [];
+      const healthy = lastProbe.filter((p) => p.ok).length;
+      out.innerHTML = `فُحص ${lastProbe.length} بوابة · <span class="gw-result-ok">${healthy} سليمة</span> · <span class="gw-result-bad">${lastProbe.length - healthy} فاشلة</span>`;
+      refreshStatus();
+    } catch (e) {
+      out.textContent = 'فشل الفحص: ' + e.message;
+    }
+  });
+}
+
+if ($('gw-test-best')) {
+  $('gw-test-best').addEventListener('click', async () => {
+    const out = $('gw-probe-result');
+    out.textContent = 'جاري قياس جلب حقيقي عبر أفضل بوابة…';
+    try {
+      const r = await fetch(api('/api/gateway/test'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: $('url-input')?.value?.trim()?.startsWith('http') ? $('url-input').value.trim() : 'http://site.example:8080/data' }),
+      });
+      const j = await r.json();
+      lastTest = j;
+      out.innerHTML = j.ok
+        ? `<span class="gw-result-ok">نجح</span>: HTTP ${j.status} · ${fmtBytes(j.bytes)} · ${j.elapsedMs} ms عبر ${esc(short(j.via))}…${j.cached ? ' (كاش)' : ''}`
+        : `<span class="gw-result-bad">فشل</span>: ${esc(j.error || '')}`;
+      renderGwLast();
+    } catch (e) {
+      out.textContent = 'فشل القياس: ' + e.message;
+    }
+  });
+}
 
 // ---------- peers tab ----------
 async function refreshPeers() {

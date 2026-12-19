@@ -145,8 +145,15 @@ These are real gaps, stated deliberately:
   3-node chain (`fetchAny('alice.becetti/...')`), name-record impersonation
   rejection, gateway response cache, multi-gateway failover, LAN discovery
   over real UDP sockets, rendezvous coordination.
+- `packages/funp-core/test/gateway-health.test.mjs` — live gateway health /
+  load / latency announcements, `probeGateways` RTT probing, failover after a
+  gateway is stopped (dead gateway removed from candidates), load-aware
+  ranking, unhealthy-gateway avoidance.
+- `packages/funp-core/test/daemon-api.test.mjs` — daemon HTTP surface:
+  `/api/gateways`, `/api/gateways/probe`, `/api/gateway/test`, and
+  `/api/fetch` with a BNS name (in-mesh) vs. an http URL (gateway).
 
-Run: `npm test` (root) — 58 tests, all passing.
+Run: `npm test` (root) — 64 tests, all passing.
 
 ## 6. Recommendations before any real deployment
 

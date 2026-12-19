@@ -22,6 +22,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var apiInput: EditText
     private lateinit var statusText: TextView
     private lateinit var connectionState: TextView
+    private lateinit var gatewaysText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,6 +32,7 @@ class MainActivity : AppCompatActivity() {
         apiInput = findViewById(R.id.apiInput)
         statusText = findViewById(R.id.statusText)
         connectionState = findViewById(R.id.connectionState)
+        gatewaysText = findViewById(R.id.gatewaysText)
         apiInput.setText(settings.apiBase)
 
         findViewById<Button>(R.id.saveApiButton).setOnClickListener {
@@ -50,6 +52,17 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.peersButton).setOnClickListener {
             startActivity(Intent(this, PeersActivity::class.java))
+        }
+        findViewById<Button>(R.id.probeButton).setOnClickListener {
+            val client = api ?: return@setOnClickListener
+            gatewaysText.text = "جاري فحص كل البوابات (RTT حقيقي)…"
+            lifecycleScope.launch {
+                try {
+                    gatewaysText.text = client.probeGateways()
+                } catch (e: Exception) {
+                    gatewaysText.text = "فشل الفحص: ${e.message}"
+                }
+            }
         }
     }
 
@@ -80,6 +93,19 @@ class MainActivity : AppCompatActivity() {
             val st = client.status()
             connectionState.text = "متصل بمحرك FUNP المحلي"
             connectionState.setTextColor(0xFF22C55E.toInt())
+            try {
+                val gws = client.gateways().sortedBy { it.cost ?: 1e9 }
+                gatewaysText.text = if (gws.isEmpty()) {
+                    "لا توجد بوابات معروفة بعد. شغّل «becetti gateway» على جهاز متصل بالإنترنت."
+                } else {
+                    gws.joinToString("\n") { g ->
+                        val mark = if (g.healthy) "●" else "○"
+                        val lat = g.latencyMs?.let { " · ${it} ms" } ?: ""
+                        "$mark ${g.name.ifEmpty { g.nodeId.take(8) }} · كلفة ${g.cost?.let { String.format("%.1f", it) } ?: "—"} · تحميل ${g.load}$lat"
+                    }
+                }
+            } catch (_: Exception) {
+            }
             val gwText = if (st.gatewayCount == 0) "لا بوابة" else st.gatewayNames.joinToString(", ")
             statusText.text = buildString {
                 appendLine("العقدة: ${st.name} (${st.nodeId.take(8)}…)")
@@ -90,6 +116,8 @@ class MainActivity : AppCompatActivity() {
                 appendLine("حزم مرسلة/مستقبلة: ${st.packetsSent} / ${st.packetsReceived}")
                 appendLine("حزم مُمرّرة: ${st.packetsForwarded}")
                 appendLine("بيانات مرسلة: ${st.bytesSentHuman}")
+                appendLine("أسماء BNS معروفة: ${st.nameCount}")
+                appendLine("اكتشاف LAN: ${if (st.discoveryEnabled) "مفعّل" else "معطّل"}")
                 append("طلبات ناجحة: ${st.requestsOk}")
             }
         } catch (e: Exception) {

@@ -5,8 +5,12 @@
 
 ## ما يفعله التطبيق الآن
 
-- شاشة رئيسية تعرض حالة العقدة (روابط، عقد، بوابات، RTT، حزم) من `/api/status`.
-- متصفح بسيط يجلب الصفحات عبر الشبكة من `/api/fetch` (أي عبر بوابة FUNP) ويعرض HTML/نصوص/صور.
+- شاشة رئيسية تعرض حالة العقدة (روابط، عقد، بوابات، RTT، حزم، أسماء BNS، حالة الاكتشاف) من `/api/status`.
+- **قائمة بوابات الإنترنت** مع الصحة والتحميل والزمن، وزر **فحص البوابات (RTT حقيقي)** يستدعي `POST /api/gateways/probe`.
+- متصفح بسيط يجلب الصفحات عبر الشبكة:
+  - `اسم.becetti` (أو `اسم.freeweb`/`اسم.bns`/اسم مجرد) → من **داخل الشبكة** عبر `/api/web` (Becetti Web).
+  - `https://…` → عبر **بوابة خروج مصرّح بها** من `/api/fetch`.
+  ويعرض HTML/نصوص/صور.
 - إدارة العقد: إضافة/إزالة peers (`POST/DELETE /api/peers`).
 - إعداد عنوان الـ API المحلي وحفظه (SharedPreferences).
 
@@ -29,25 +33,34 @@ adb forward tcp:46657 tcp:46657
 
 ### 3) ابنِ التطبيق
 افتح المجلد `apps/android` في **Android Studio** (Hedgehog/Iguana أو أحدث) ثم Run.
-أو من سطر الأوامر (مع Android SDK):
+أو من سطر الأوامر (مع JDK 17 وAndroid SDK platform 34):
 ```bash
 cd apps/android
+./build-apk.sh --install      # يتحقق من المتطلبات ثم يبني debug APK ويثبّته
+# أو يدوياً:
 gradle wrapper --gradle-version 8.7   # مرة واحدة لتوليد gradlew
 ./gradlew assembleDebug
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
+> ⚠️ **بصراحة:** هذا المستودع لا يضمّ APK جاهزاً لأن بيئة التطوير التي بُني فيها الكود
+> لا تحتوي JDK ولا Android SDK (ولا إنترنت لتنزيلهما). السكربت `build-apk.sh` يتحقق من
+> المتطلبات ويتوقف برسالة واضحة إن كانت ناقصة — لا يزعم البناء دون أن يبنيه.
+
 ## القيود الحالية (معروفة)
 - لا يعمل التطبيق بدون عقدة FUNP (daemon) تعمل على حاسوب أو LAN.
 - WebView مع JavaScript معطّل افتراضياً (قرار أمني في v0).
 - لا يوجد محرك FUNP داخل التطبيق بعد؛ غير ممكن حالياً أن يكون الهاتف عقدة mesh مستقلة.
-- `usesCleartextTraffic=true` ضروري للاتصال بـ 127.0.0.1؛ للإنتاج يجب Network Security Config يسمح فقط بـ localhost.
+- الاتصال بالعقدة المحلية عبر HTTP نصي (127.0.0.1 عبر adb forward أو عنوان LAN)؛ أُضيف `network_security_config.xml`
+  وقيد معلن: Android لا يسمح بتحديد نطاقات IP في السياسة، لذا cleartext مسموح في الإعداد الأساسي — التطبيق
+  لا يتحدث HTTP إلا مع عنوان العقدة المُعدّ، والـ mesh نفسه مشفّر (Noise XX).
+- التطبيق **عميل** لعقدة FUNP على حاسوب؛ لا يحتوي تنفيذ Kotlin لبروتوكول FUNP (Noise/mesh) بعد.
 
 ## البنية
 ```
 app/src/main/java/internet/becetti/app/
   BecettiApi.kt     — عميل JSON للـ local API (status, fetch, peers, gateways)
-  Settings.kt       — عنوان الـ API
+  (Settings class داخل BecettiApi.kt) — عنوان الـ API
   MainActivity.kt   — لوحة الحالة
   BrowserActivity.kt— متصفح عبر البوابة
   PeersActivity.kt  — إدارة العقد

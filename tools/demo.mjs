@@ -61,25 +61,37 @@ await new Promise((resolve) => mock.listen(8080, '127.0.0.1', resolve));
 
 const opts = { pingIntervalMs: 1000, announceIntervalMs: 2000, announceFloodIntervalMs: 6000, topoMaxAgeMs: 10000, requestTimeoutMs: 8000, routeDiscoveryTimeoutMs: 3000 };
 
-// 2) gateway  (multi-hop chain: user -> transit -> gateway)
-const gwIdentity = Identity.fromSeed(Buffer.alloc(32, 1), 'demo-gateway');
-const gw = new Gateway({
-  identity: gwIdentity,
-  name: 'demo-gateway',
-  operator: 'Becetti Internet demo',
-  policyNote: 'Demo gateway serving the local mock internet only',
-  policy: { allowedHosts: ['site.example', '127.0.0.1'], rateLimitPerMinute: 600, maxResponseBytes: 4 * 1024 * 1024 },
-  // DEMO ONLY seam: allows the local mock upstream. Not used in production.
-  fetchOpts: { lookup: async (h) => [{ address: '127.0.0.1', family: 4 }], allowPrivate: (a) => a === '127.0.0.1' },
-  options: opts,
-  logger: log,
-});
-await gw.start({ host: '127.0.0.1', port: 0 });
+// 2) gateways — three authorized exit gateways sharing three distinct
+//    "internet sources" (all served by the local mock upstream, which tags each
+//    response with an X-Demo-Source header so the UI can show which exit served
+//    the request). This is the "redistribute multiple uplinks" model.
+const GATEWAYS = [
+  { seed: 1, name: 'demo-gateway', source: 'source-A' },
+  { seed: 4, name: 'demo-gateway-b', source: 'source-B' },
+  { seed: 5, name: 'demo-gateway-c', source: 'source-C' },
+];
+const gateways = [];
+for (const spec of GATEWAYS) {
+  const gw = new Gateway({
+    identity: Identity.fromSeed(Buffer.alloc(32, spec.seed), spec.name),
+    name: spec.name,
+    operator: 'Becetti Internet demo',
+    policyNote: `Demo gateway (${spec.source}) serving the local mock internet only`,
+    policy: { allowedHosts: ['site.example', '127.0.0.1'], rateLimitPerMinute: 600, maxResponseBytes: 4 * 1024 * 1024, probeIntervalMs: 0 },
+    // DEMO ONLY seam: allows the local mock upstream. Not used in production.
+    fetchOpts: { lookup: async (h) => [{ address: '127.0.0.1', family: 4 }], allowPrivate: (a) => a === '127.0.0.1' },
+    options: opts,
+    logger: log,
+  });
+  await gw.start({ host: '127.0.0.1', port: 0 });
+  gateways.push(gw);
+}
+const gw = gateways[0];
 
-// 3) transit node
+// 3) transit node — links to every gateway (the FREEWEB core hub)
 const transit = new MeshNode({ identity: Identity.fromSeed(Buffer.alloc(32, 2), 'demo-transit'), name: 'demo-transit', options: opts, logger: log });
 await transit.start({ host: '127.0.0.1', port: 0 });
-transit.addPeer(`127.0.0.1:${gw.node.listeningPort}`, { autoReconnect: true });
+for (const g of gateways) transit.addPeer(`127.0.0.1:${g.node.listeningPort}`, { autoReconnect: true });
 
 // 4) user node + UI
 const user = new MeshNode({ identity: Identity.fromSeed(Buffer.alloc(32, 3), 'demo-user'), name: 'demo-user', options: opts, logger: log });
@@ -115,11 +127,11 @@ const ui = await createUiServer({ node: user, host: HOST, port: UI_PORT, discove
 await sleep(1800);
 const st = user.status();
 console.log(`\nBecetti Internet DEMO running`);
-console.log(`  gateway : ${gw.nodeId.slice(0, 8)}…  (mock internet on 127.0.0.1:8080)`);
+console.log(`  gateways: ${gateways.map((g, i) => `${g.node.name}(${GATEWAYS[i].source}) ${g.nodeId.slice(0, 8)}…`).join(' | ')}`);
 console.log(`  transit : ${transit.nodeId.slice(0, 8)}…`);
 console.log(`  user    : ${user.nodeId.slice(0, 8)}…  links=${st.links.length} nodes=${st.topology.nodes.length} gateways=${st.gateways.length}`);
 console.log(`  site    : welcome.becetti hosted on ${transit.nodeId.slice(0, 8)}…  (in-mesh Becetti Web)`);
-console.log(`  UI      : http://${HOST}:${ui.port}   (try  welcome.becetti  or  http://site.example:8080/news  in the browser tab)\n`);
+console.log(`  UI      : http://${HOST}:${ui.port}   (tabs: الشبكة · المتصفح · البوابات · شبكتنا · العقد)\n`);
 
 const shutdown = async () => {
   await ui.close().catch(() => {});
@@ -127,7 +139,7 @@ const shutdown = async () => {
   siteHost.close();
   await user.stop().catch(() => {});
   await transit.stop().catch(() => {});
-  await gw.stop().catch(() => {});
+  for (const g of gateways) await g.stop().catch(() => {});
   await new Promise((r) => mock.close(() => r()));
   process.exit(0);
 };

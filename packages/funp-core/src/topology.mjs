@@ -63,12 +63,16 @@ export class Topology {
 
     const existing = this.nodes.get(origin);
     const ttl = Number.isFinite(ann.ttl) ? Math.min(Math.max(ann.ttl, 1), 60) : 2;
+    const gwHealth = gateway ? sanitizeGatewayHealth(ann.gwHealth) : null;
     if (existing) {
       // Ignore stale or duplicate sequence numbers (with wrap-around tolerance)
       if (seq <= existing.seq && !(existing.seq - seq > 2 ** 31)) {
         // same seq but fresher data (e.g. gateway flag changed) still refreshes timestamp
         if (seq < existing.seq) return false;
-        if (seq === existing.seq && existing.gateway === gateway) {
+        // Same seq: still refresh the observed gateway health, which changes
+        // without a new sequence number (latency/load/ok move constantly).
+        if (existing.gateway && gateway && gwHealth) existing.gwHealth = gwHealth;
+        if (existing.gateway === gateway && seq === existing.seq) {
           existing.lastSeen = now;
           return false;
         }
@@ -80,6 +84,7 @@ export class Topology {
       neighbors: neighbors.filter((n) => typeof n === 'string' && n !== origin).slice(0, 256),
       gateway: !!gateway,
       gatewayInfo: gateway ? sanitizeGatewayInfo(gatewayInfo) : null,
+      gwHealth,
       hops: Number.isFinite(ann.hops) ? Math.min(Math.max(ann.hops, 1), 32) : ttl,
       ts: Number.isFinite(ann.ts) ? ann.ts : now,
       lastSeen: now,
@@ -137,15 +142,17 @@ export class Topology {
       add(this.selfId, id, w);
       add(id, this.selfId, w);
     }
-    // announced edges
+    // announced edges — *directed*: a node is authoritative only for its own
+    // links. Adding the reverse edge here would let a dead node (whose entry
+    // has not aged out yet) remain reachable through a neighbour that already
+    // dropped it. Each side announces its own neighbours, so after convergence
+    // both directions exist; during transients the graph is honestly asymmetric.
     for (const [origin, entry] of this.nodes) {
       ensure(origin);
-      const alreadyLocal = this.localLinks.has(origin);
       for (const nb of entry.neighbors) {
+        if (nb === origin) continue;
         if (nb === this.selfId) continue; // handled by local links with real RTT
-        const w = alreadyLocal && this.localLinks.has(nb) ? 1.5 : 1.5;
-        add(origin, nb, w);
-        add(nb, origin, w);
+        add(origin, nb, 1.5);
       }
     }
     // deterministic order
@@ -217,7 +224,7 @@ export class Topology {
     const { dist } = this.shortestPaths();
     const out = [];
     for (const [id, entry] of this.nodes) {
-      if (entry.gateway) out.push({ nodeId: id, gatewayInfo: entry.gatewayInfo, cost: dist.get(id) ?? Infinity });
+      if (entry.gateway) out.push({ nodeId: id, gatewayInfo: entry.gatewayInfo, gwHealth: entry.gwHealth || null, cost: dist.get(id) ?? Infinity });
     }
     out.sort((a, b) => (a.cost - b.cost) || (a.nodeId < b.nodeId ? -1 : 1));
     return out;
@@ -231,6 +238,7 @@ export class Topology {
       nodes: [...this.nodes.values()].map((n) => ({
         nodeId: n.nodeId,
         gateway: n.gateway,
+        gwHealth: n.gwHealth || null,
         neighbors: n.neighbors.length,
         hops: n.hops,
         ageMs: Date.now() - n.lastSeen,
@@ -239,6 +247,15 @@ export class Topology {
       localLinks: [...this.localLinks.values()],
     };
   }
+}
+
+/** Live gateway health as carried in ANNOUNCE.gwHealth. */
+export function sanitizeGatewayHealth(h) {
+  if (!h || typeof h !== 'object') return null;
+  const out = { ok: h.ok !== false };
+  if (Number.isFinite(h.latencyMs) && h.latencyMs >= 0) out.latencyMs = Math.min(h.latencyMs, 600000);
+  if (Number.isFinite(h.load) && h.load >= 0) out.load = Math.min(Math.round(h.load), 1000000);
+  return out;
 }
 
 export function sanitizeGatewayInfo(info) {

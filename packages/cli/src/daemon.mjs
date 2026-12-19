@@ -138,13 +138,15 @@ export function createDaemonHandler({ node, discovery = null, siteHost = null })
         }
         if (!opts.url) return json(res, 400, { error: 'missing url' });
         try {
-          const result = await node.fetchUrl(opts.url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body || null, timeoutMs: opts.timeoutMs || 30000 });
+          const result = opts.method && opts.method !== 'GET'
+            ? await node.fetchUrl(opts.url, { method: opts.method, headers: opts.headers || {}, body: opts.body || null, timeoutMs: opts.timeoutMs || 30000 })
+            : await node.fetchAny(opts.url, { timeoutMs: opts.timeoutMs || 30000 });
           if (req.method === 'GET') {
-            res.writeHead(result.status, { 'content-type': result.headers['content-type'] || 'application/octet-stream', 'x-becetti-via': result.via, 'cache-control': 'no-store' });
+            res.writeHead(result.status, { 'content-type': result.headers['content-type'] || 'application/octet-stream', 'x-becetti-via': result.via || '', 'x-becetti-cached': result.cached ? '1' : '0', 'cache-control': 'no-store' });
             res.end(result.body);
             return;
           }
-          return json(res, 200, { status: result.status, headers: result.headers, body: result.body.toString('base64'), truncated: result.truncated, via: result.via });
+          return json(res, 200, { status: result.status, headers: result.headers, body: result.body.toString('base64'), truncated: result.truncated, via: result.via, cached: !!result.cached });
         } catch (err) {
           return json(res, 502, { error: err.message });
         }
@@ -248,7 +250,38 @@ export function createDaemonHandler({ node, discovery = null, siteHost = null })
         return json(res, 405, { error: 'method not allowed' });
       }
 
-      if (p === '/api/gateways' && req.method === 'GET') return json(res, 200, node.gateways().map((g) => ({ nodeId: g.nodeId, cost: g.cost, info: g.gatewayInfo })));
+      if (p === '/api/gateways' && req.method === 'GET') return json(res, 200, node.gatewayDescriptions());
+
+      if (p === '/api/gateways/probe' && (req.method === 'POST' || req.method === 'GET')) {
+        try {
+          const results = await node.probeGateways({ timeoutMs: 4000 });
+          return json(res, 200, { ok: true, gateways: results });
+        } catch (err) {
+          return json(res, 502, { ok: false, error: err.message });
+        }
+      }
+
+      // Measure a real fetch through a specific gateway (or the best one).
+      if (p === '/api/gateway/test' && req.method === 'POST') {
+        const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+        const target = body.url || 'http://site.example:8080/data';
+        const started = Date.now();
+        try {
+          const result = await node.fetchUrl(target, { gatewayNodeId: body.nodeId || undefined, timeoutMs: body.timeoutMs || 15000 });
+          return json(res, 200, {
+            ok: true,
+            nodeId: body.nodeId || result.via,
+            via: result.via,
+            status: result.status,
+            bytes: result.body.length,
+            cached: !!result.cached,
+            elapsedMs: Date.now() - started,
+            url: target,
+          });
+        } catch (err) {
+          return json(res, 200, { ok: false, nodeId: body.nodeId || null, url: target, elapsedMs: Date.now() - started, error: err.message });
+        }
+      }
       if (p === '/api/topology' && req.method === 'GET') return json(res, 200, node.topology.snapshot());
 
       if (p === '/api/events' && req.method === 'GET') {
