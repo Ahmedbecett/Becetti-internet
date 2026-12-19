@@ -87,6 +87,10 @@ export class MeshNode extends Emitter {
     this._gwHealth = new Map();
     this._gwRr = new Map();
     this.requestHandlers = new Map();
+    /** topic -> Set<fn({from, payload, packet})> registered via onNotify() */
+    this.notifyHandlers = new Map();
+    /** tunnelId -> dispatch fn for client-side mesh tunnels */
+    this._tunnelHandlers = new Map();
     this.seen = new LRUMap(this.options.seenCacheSize);
     this.seenAnnounce = new LRUMap(this.options.seenCacheSize);
     this.seenRouteReq = new LRUMap(this.options.seenCacheSize);
@@ -763,6 +767,7 @@ export class MeshNode extends Emitter {
     if (packet.type === PacketType.NOTIFY) {
       // Broadcast notifications are delivered locally and flooded once.
       this._applyNotifySideEffects(packet);
+      this._dispatchNotify(packet, true);
       this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: true });
       if (packet.ttl > 1 && this._floodAllowed(packet.src, packet.id)) this._flood(packet, link, packet.ttl - 1);
       return;
@@ -785,6 +790,7 @@ export class MeshNode extends Emitter {
       this._handleRouteErr(packet);
     } else if (type === PacketType.NOTIFY) {
       this._applyNotifySideEffects(packet);
+      this._dispatchNotify(packet, false);
       this.emit(NodeEvent.NOTIFY, { from: packet.src, topic: packet.body?.topic || null, payload: packet.body?.payload ?? null, id: packet.id, broadcast: false });
     } else if (type === PacketType.ANNOUNCE) {
       // unicast announce (direct neighbour exchange)
@@ -1056,6 +1062,44 @@ export class MeshNode extends Emitter {
     // handler({ from, service, payload, reply, packet }) => Promise<any> | any
     this.requestHandlers.set(service, handler);
     return () => this.requestHandlers.delete(service);
+  }
+
+  /**
+   * Register a handler for inbound NOTIFY messages carrying `topic` (unicast
+   * or broadcast). Used by the gateway-side tunnel manager (`topic:'tunnel'`).
+   * handler({ from, payload, packet })
+   */
+  onNotify(topic, handler) {
+    if (!this.notifyHandlers.has(topic)) this.notifyHandlers.set(topic, new Set());
+    this.notifyHandlers.get(topic).add(handler);
+    return () => this.notifyHandlers.get(topic)?.delete(handler);
+  }
+
+  /** Dispatch an inbound NOTIFY to registered topic handlers + tunnel data. */
+  _dispatchNotify(packet, broadcast) {
+    const body = packet.body || {};
+    const topic = body.topic || null;
+    const payload = body.payload ?? null;
+    if (topic === 'tunnel' && payload && typeof payload === 'object' && payload.id) {
+      const dispatch = this._tunnelHandlers.get(payload.id);
+      if (dispatch) {
+        try {
+          dispatch(payload);
+        } catch (err) {
+          this._log.debug(`tunnel dispatch error: ${err.message}`);
+        }
+      }
+    }
+    const set = topic ? this.notifyHandlers.get(topic) : null;
+    if (set) {
+      for (const fn of [...set]) {
+        try {
+          fn({ from: packet.src, payload, topic, broadcast, packet });
+        } catch (err) {
+          this._log.debug(`notify handler error (${topic}): ${err.message}`);
+        }
+      }
+    }
   }
 
   /**
@@ -1445,6 +1489,31 @@ export class MeshNode extends Emitter {
       }),
     );
     return this.names.records.size - before;
+  }
+
+  // -------------------------------------------------------------------------
+  // Mesh tunnels (CONNECT-style TCP streams) + mesh DNS
+  // -------------------------------------------------------------------------
+
+  /**
+   * Open a TCP byte-stream tunnel to host:port through a gateway.
+   * @param {string} host
+   * @param {number} port
+   * @param {{timeoutMs?:number, gatewayNodeId?:string, chunkSize?:number, window?:number}} [opts]
+   * @returns {Promise<import('./tunnel.mjs').MeshTunnel>}
+   */
+  async openTunnel(host, port, opts = {}) {
+    const { openTunnel } = await import('./tunnel.mjs');
+    return await openTunnel(this, host, port, opts);
+  }
+
+  /** Resolve a DNS name through a gateway (`gateway.dns`), with local cache. */
+  async resolveDns(name, type = 'A', opts = {}) {
+    if (!this._dnsResolver) {
+      const { MeshDnsResolver } = await import('./dns.mjs');
+      this._dnsResolver = new MeshDnsResolver({ node: this, timeoutMs: opts.timeoutMs || 4000 });
+    }
+    return await this._dnsResolver.resolve(name, type, opts);
   }
 
   // -------------------------------------------------------------------------
