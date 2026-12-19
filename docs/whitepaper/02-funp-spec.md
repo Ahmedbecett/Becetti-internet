@@ -217,6 +217,7 @@ body: {
   "gatewayInfo": { "name": "...", "services": [...], "operator": "...",
                    "policyNote": "...", "allowedHostsPattern": "...",
                    "maxBandwidthKbps": 0 } | null,
+  "gwHealth": { "ok": true, "latencyMs": 42, "load": 3 } | null, // live uplink health (gateways only)
   "ts": 1700000000000,
   "hops": 0,
   "protocol": 1,
@@ -225,7 +226,10 @@ body: {
 ```
 
 Receivers keep a topology table entry per origin: latest `seq`, neighbor list,
-gateway flag/info, `lastSeen`. Entries older than `topoMaxAgeMs` (default 45 s)
+gateway flag/info, `gwHealth` (refreshed even when `seq` is unchanged),
+`lastSeen`. **Adjacency is directed**: a node's `neighbors` list is
+authoritative only for that node's own links; the graph does not add implicit
+reverse edges. Entries older than `topoMaxAgeMs` (default 45 s)
 are pruned. Duplicate `(origin,seq)` is dropped; a stale `seq` is ignored.
 Flooding continues while `ttl > 1`.
 
@@ -306,7 +310,21 @@ The packet's `ttl` is set to `max(defaultTtl, path.length + 2)` so the route
 can always complete. After a link change, cached routes that are no longer
 usable are dropped.
 
-**Gateway selection:** known gateway nodes sorted by path cost (Dijkstra from
+**Gateway selection:** each gateway announces `gwHealth` (uplink `ok`,
+observed upstream `latencyMs`, in-flight `load`) in every ANNOUNCE. Clients
+rank gateways by a score: path cost + penalty for `ok:false` + latency/1000 +
+load×0.05 + in-flight×0.2 + consecutive-failures×0.5. Failover tries
+gateways in score order (up to `maxGateways`, default all up to 8); a gateway
+with ≥2 consecutive transport failures is skipped for a cool-down
+(`failureCooldownMs`, 15 s). Policy refusals (`host_not_allowed`, …) are not
+transport failures: the gateway stays healthy and is still tried, and the
+policy error is surfaced if every gateway refuses. `probeGateways()` sends
+`gateway.info` to every candidate and records real round-trip latency.
+When a link drops, pending requests whose first hop was that neighbour are
+rejected immediately with code `path_lost` (instead of waiting for the full
+request timeout), which is what makes failover sub-100 ms.
+
+**Gateway selection (legacy description, still true as a baseline):** known gateway nodes sorted by path cost (Dijkstra from
 self); the lowest cost wins.
 
 ---

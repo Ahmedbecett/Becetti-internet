@@ -48,15 +48,32 @@ class BrowserActivity : AppCompatActivity() {
         webView.setBackgroundColor(0xFFFFFFFF.toInt())
 
         findViewById<Button>(R.id.goButton).setOnClickListener { openUrl() }
+        urlInput.setText("welcome.becetti")
+
+        // Show the known BNS names as a hint line under the address bar so the
+        // user can tap a name instead of typing it.
+        lifecycleScope.launch {
+            try {
+                val names = api.names()
+                if (names.isNotEmpty()) {
+                    statusView.text = "أسماء داخل الشبكة: " + names.joinToString(" · ") { it.name }
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun openUrl() {
         val url = urlInput.text.toString().trim()
         if (url.isEmpty()) return
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            urlInput.setText("https://$url")
-        }
-        statusView.text = "جاري الجلب عبر الشبكة…"
+        // Becetti names (a.becetti / a.freeweb / a.bns / bare label) are fetched
+        // from inside the mesh (Becetti Web); http(s) URLs go through a gateway.
+        val lower = url.lowercase()
+        val host = lower.removePrefix("becetti://").substringBefore('/')
+        val looksLikeName = lower.startsWith("becetti://") ||
+            (!lower.startsWith("http://") && !lower.startsWith("https://") &&
+                (!host.contains('.') || host.endsWith(".becetti") || host.endsWith(".freeweb") || host.endsWith(".bns")))
+        statusView.text = if (looksLikeName) "جاري الجلب من الشبكة الداخلية (Becetti Web)…" else "جاري الجلب عبر الشبكة…"
         webView.visibility = WebView.INVISIBLE
         textView.visibility = TextView.GONE
         imageView.visibility = ImageView.GONE

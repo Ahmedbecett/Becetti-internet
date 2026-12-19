@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app is a client of a local FUNP node. It talks plain HTTP to that node
+  either through `adb forward tcp:46657` (127.0.0.1) or to a LAN address
+  (192.168.x.x / 10.x.x.x / 172.16-31.x.x) typed in the settings field.
+  Android's network_security_config cannot express IP ranges, so cleartext is
+  enabled in the base config and documented as a known constraint: the app
+  never speaks plain HTTP to anything except the configured node address,
+  and the node itself encrypts all mesh traffic (Noise XX).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

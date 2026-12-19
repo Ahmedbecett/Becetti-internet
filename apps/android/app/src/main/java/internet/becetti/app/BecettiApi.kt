@@ -41,11 +41,25 @@ data class NodeStatus(
     val packetsForwarded: Long,
     val bytesSentHuman: String,
     val requestsOk: Long,
+    val nameCount: Int = 0,
+    val discoveryEnabled: Boolean = false,
 )
 
 data class LinkInfo(val nodeId: String, val direction: String, val rttMs: Int, val address: String)
-data class GatewayInfo(val nodeId: String, val name: String, val allowedHosts: String, val cost: Double?)
+
+data class GatewayInfo(
+    val nodeId: String,
+    val name: String,
+    val allowedHosts: String,
+    val cost: Double?,
+    val healthy: Boolean = true,
+    val load: Int = 0,
+    val latencyMs: Int? = null,
+)
+
 data class PeerInfo(val address: String, val connected: Boolean, val failures: Int)
+
+data class NameRecord(val name: String, val nodeId: String, val site: String)
 
 sealed class FetchResult {
     data class Ok(
@@ -103,6 +117,8 @@ class BecettiApi(private val base: String) {
             packetsForwarded = stats.optLong("packetsForwarded"),
             bytesSentHuman = stats.optString("bytesSentHuman"),
             requestsOk = stats.optLong("requestsOk"),
+            nameCount = j.optJSONArray("names")?.length() ?: 0,
+            discoveryEnabled = j.optJSONObject("discovery")?.optBoolean("enabled", false) ?: false,
         )
     }
 
@@ -132,12 +148,16 @@ class BecettiApi(private val base: String) {
         for (i in 0 until arr.length()) {
             val g = arr.getJSONObject(i)
             val info = g.optJSONObject("info")
+            val health = g.optJSONObject("health")
             out.add(
                 GatewayInfo(
                     nodeId = g.optString("nodeId"),
                     name = info?.optString("name", "") ?: "",
                     allowedHosts = info?.optString("allowedHostsPattern", "*") ?: "*",
                     cost = if (g.isNull("cost")) null else g.optDouble("cost"),
+                    healthy = health?.optBoolean("ok", true) ?: true,
+                    load = health?.optInt("load", 0) ?: 0,
+                    latencyMs = if (health == null || health.isNull("latencyMs")) null else health.optInt("latencyMs"),
                 ),
             )
         }
@@ -177,11 +197,29 @@ class BecettiApi(private val base: String) {
         conn.responseCode in 200..299
     }
 
-    /** Fetch a URL through the mesh (via a gateway) as raw bytes. */
+    /** True when the target is a Becetti (in-mesh) name, not an http(s) URL. */
+    private fun isBecettiName(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.isEmpty() || s.startsWith("http://", true) || s.startsWith("https://", true)) return false
+        if (s.startsWith("becetti://", true)) return true
+        val host = s.split('/')[0].lowercase()
+        val parts = host.split('.')
+        if (parts.size == 1) return parts[0].matches(Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"))
+        return parts.size == 2 && parts[1] in listOf("becetti", "freeweb", "bns")
+    }
+
+    /**
+     * Fetch through the mesh. Accepts:
+     *   - http(s):// URLs  -> gateway exit (/api/fetch)
+     *   - a.becetti / a.freeweb / a.bns -> in-mesh Becetti Web (/api/web)
+     *   - a bare label like "welcome" -> welcome.becetti
+     */
     suspend fun fetch(url: String): FetchResult = withContext(Dispatchers.IO) {
+        val raw = url.trim()
+        if (isBecettiName(raw)) return@withContext fetchBecetti(raw)
         val t0 = System.currentTimeMillis()
         try {
-            val enc = URLEncoder.encode(url, "UTF-8")
+            val enc = URLEncoder.encode(raw, "UTF-8")
             val conn = get("/api/fetch?url=$enc", connectTimeoutMs = 5000, readTimeoutMs = 45000)
             val code = conn.responseCode
             val via = conn.getHeaderField("x-becetti-via")
@@ -202,5 +240,69 @@ class BecettiApi(private val base: String) {
         } catch (e: Exception) {
             FetchResult.Error(e.message ?: "network error")
         }
+    }
+
+    /** Fetch a page from a site hosted inside the mesh: name.becetti/path. */
+    private suspend fun fetchBecetti(raw: String): FetchResult {
+        val t0 = System.currentTimeMillis()
+        try {
+            var s = raw.removePrefix("becetti://").removePrefix("BECETTI://")
+            val slash = s.indexOf('/')
+            var name = (if (slash == -1) s else s.substring(0, slash)).lowercase()
+            val path = if (slash == -1) "/" else s.substring(slash)
+            if (!name.contains('.')) name += ".becetti"
+            val encName = URLEncoder.encode(name, "UTF-8")
+            val encPath = URLEncoder.encode(path, "UTF-8")
+            val conn = get("/api/web?name=$encName&path=$encPath", connectTimeoutMs = 5000, readTimeoutMs = 45000)
+            val code = conn.responseCode
+            val host = conn.getHeaderField("x-becetti-host")
+            val ct = conn.contentType ?: "application/octet-stream"
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = if (stream != null) readAll(stream) else ByteArray(0)
+            return if (code in 200..299) {
+                FetchResult.Ok(code, ct, bytes, host, System.currentTimeMillis() - t0)
+            } else {
+                val msg = String(bytes)
+                val err = try {
+                    JSONObject(msg).optString("error", msg)
+                } catch (e: Exception) {
+                    msg
+                }
+                FetchResult.Error("HTTP $code: $err")
+            }
+        } catch (e: Exception) {
+            FetchResult.Error(e.message ?: "network error")
+        }
+    }
+
+    /** Known BNS name records from /api/status. */
+    suspend fun names(): List<NameRecord> = withContext(Dispatchers.IO) {
+        val conn = get("/api/status")
+        val j = JSONObject(conn.inputStream.bufferedReader().readText())
+        val arr = j.optJSONArray("names") ?: JSONArray()
+        val out = ArrayList<NameRecord>()
+        for (i in 0 until arr.length()) {
+            val n = arr.getJSONObject(i)
+            out.add(NameRecord(n.optString("name"), n.optString("nodeId"), n.optString("site")))
+        }
+        out
+    }
+
+    /** Ask the local node to probe every gateway (real round-trips). */
+    suspend fun probeGateways(): String = withContext(Dispatchers.IO) {
+        val conn = URL("$base/api/gateways/probe").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 4000
+        conn.readTimeout = 15000
+        val body = conn.inputStream.bufferedReader().use(BufferedReader::readText)
+        val j = JSONObject(body)
+        val arr = j.optJSONArray("gateways") ?: JSONArray()
+        val parts = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val g = arr.getJSONObject(i)
+            val name = g.optString("name", g.optString("nodeId").take(8))
+            parts.add(if (g.optBoolean("ok")) "$name: ${g.optInt("rttMs")} ms" else "$name: فشل")
+        }
+        if (parts.isEmpty()) "لا توجد بوابات" else parts.joinToString(" · ")
     }
 }
