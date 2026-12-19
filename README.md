@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>64 tests passing</code> · <code>R&amp;D prototype</code>
+  <code>FUNP v1</code> · <code>Node.js 22</code> · <code>75 tests passing</code> · <code>R&amp;D prototype</code>
 </p>
 
 ---
@@ -38,6 +38,22 @@
 > ⚠️ حدود معلنة: أسماء BNS **first-come** على مستوى الـ mesh (لا يوجد إجماع/طابور حجز عالمي بعد — `seq` متزايد، والتعارض يُعلَن بدل حسمه قسراً).
 > الاستضافة بلا TLS داخل الـ mesh لأن الـ mesh مشفّر أصلاً على مستوى الرابط (Noise XX). hole punching يعتمد على نوع NAT (المتماثل يحتاج relay).
 
+### v0.4: تصفّح حقيقي عبر الشبكة — أنفاق TCP + DNS + محطة + VPN الهاتف
+
+ما كان ينقص v0.3 هو أن يتصفّح **متصفح عادي** (TLS إلى 443) عبر الشبكة. v0.4 يضيف:
+
+| القدرة | الحالة | كيف تعمل |
+|---|---|---|
+| **أنفاق TCP داخل الـ mesh** (`tunnel.mjs`) | ✅ منفّذ ومختبَر | فتح نفق يشبه `CONNECT`: `gateway.tunnel.open {host,port}` ثم بايتات على قناة NOTIFY موضوعها `tunnel` (شرائح 16 KiB × نافذة 32، إعادة ترتيب، ack، إغلاق). **TLS يبقى طرفاً لطرف** بين الجهاز والخادم الحقيقي — البوابة ترى اسم المضيف والمنفذ فقط، لا MITM. سياسة البوابة: `allowTunnel` (افتراضياً **مغلق**)، `tunnelPorts` (افتراضياً 443/80)، حدود لكل عقدة ولكل نفق، مهلة خمول، وميزانية بايتات. |
+| **DNS عبر الـ mesh** (`dns.mjs`) | ✅ منفّذ ومختبَر | مُرمِّز/مُفكِّك حزم DNS + `MeshDnsResolver` (كاش + اختيار بوابة + تحويل) + مُمرِّر UDP/53 محلي (`startDnsForwarder`). خدمة البوابة `gateway.dns` تفرض نفس سياسة السماح/المنع وتُرجع NXDOMAIN (rcode 3) للأسماء غير الموجودة. |
+| **محطة FREEWEB** (`becetti station` + `deploy/station/setup.sh`) | ✅ منفّذ ومختبَر (حلقة محلية) | جهاز Raspberry Pi/Linux يشغّل: نقطة وصول Wi-Fi (hostapd)، DHCP/DNS (dnsmasq → المُمرِّر المحلي)، **إعادة توجيه nftables** لـ tcp/443 إلى وكيل SNI وtcp/80 إلى وكيل HTTP (يقرآن SNI/Host ويفتحان نفقاً عبر الـ mesh)، وكيل CONNECT صريح، SOCKS5، ونفق DNS. **أي هاتف يتصل بـ Wi-Fi المحطة يتصفّح بلا تطبيق ولا إعداد بروكسي.** سكربت التثبيت: `deploy/station/setup.sh` (يدعم `--dry-run`). |
+| **محرك FUNP داخل تطبيق أندرويد** (Kotlin خالص) | ✅ منفّذ ومختبَر ضد نواة Node | `FreewebCrypto.kt` (SHA-256/512، HKDF، ChaCha20-Poly1305، X25519، Ed25519 — متحقَّق من متجهات RFC)، `FreewebNoise.kt` (Noise XX + إطارات + gzip + ربط الهوية)، `FreewebPacket.kt` (توقيع الحزم + الطوبولوجيا + Dijkstra)، `FreewebWs.kt` (WebSocket مصغّر)، `FreewebNode.kt` (إعلانات، توجيه، REQ/RES، أنفاق، DNS). **اختبار تبادل تشغيلي حقيقي** (`kotlin-interop.test.mjs`): عقدة Kotlin ↔ نواة Node عبر مسار قفزتين: مصافحة Noise، إعلان موقّع، اكتشاف بوابة، DNS، HTTP، ونفق صدى بايتات. |
+| **VPN الهاتف — وضع المستخدم** (`BecettiVpnService.kt`) | ✅ مبني في APK + 🟡 لم يُجرَّب على هاتف حقيقي | `VpnService` + TUN: DNS يُجاب عبر `gateway.dns` فوق الـ tun، وHTTP(S) عبر بروكسي CONNECT داخلي (127.0.0.1) يعمل بأنفاق الـ mesh؛ أندرويد 10+ يوجّه المتصفحات إليه عبر `setHttpProxy`. TLS يبقى طرفاً لطرف. **حدود معلنة:** التطبيقات التي تتجاهل بروكسي HTTP وتستخدم TCP/UDP خاماً لا تُحمَل (لا يوجد مكدّس TCP في فضاء المستخدم بعد). |
+| **اكتشاف المحطات تلقائياً على الهاتف** (`StationScanner.kt`) | ✅ مبني في APK | يستمع لإعلانات `FUNP-DISCOVER/1` على UDP multicast 239.255.66.66:46656 + مسح منفذ 46656 في شبكة الـ Wi-Fi الفرعية، ويختار أول محطة. |
+| **وضع العقدة في الهاتف** (`FreewebNode` داخل التطبيق + واجهة الوضعين) | ✅ مبني في APK | تطبيق واحد بوضعين: **مستخدم** (VPN + محطات) و**عقدة/محطة** (الهاتف يشغّل عقدة FUNP حقيقية بهوية Ed25519 محفوظة على الجهاز، يتصل بمحطة/مرحّل ويمرّر الحزم للشبكة). |
+
+> ⚠️ **حدود معلنة (بصراحة):** اختبارات الأنفاق/DNS/المحطة/تبادل Kotlin هي **على الحلقة المحلية فقط** (شهادات TLS موقّعة ذاتياً، خوادم صدى/HTTP محلية، بذرة DNS للاختبار) — لا إنترنت عام من بيئة البناء، ولا هاتف حقيقي، ولا Raspberry Pi حقيقي، ولا نقطة وصول Wi-Fi حقيقية. اختبار الميدان الحقيقي (هاتف بلا رصيد + محطة Pi + بوابة حقيقية) يجب أن يجريه المستخدم على شبكته. APK v0.4 لم يُثبَّت/يُشغَّل على جهاز بعد، وموقّع بمفتاح تصحيح (debug).
+
 ### وما لا يفعله المشروع (بصراحة تامة)
 
 | ❌ ليس صحيحاً | الحقيقة |
@@ -53,13 +69,14 @@
 
 | المكوّن | الحالة | ملاحظات |
 |---|---|---|
-| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (64 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF, **BNS, Becetti Web, LAN discovery, rendezvous/relay, cache, multi-gateway** |
-| CLI (`packages/cli`) | ✅ **يعمل** | `node`, `gateway`, `daemon`, `relay`, `names` (publish/resolve/list), `info` |
+| نواة FUNP (`packages/funp-core`) | ✅ **منفّذة ومختبَرة** (75 اختباراً) | Noise XX, Ed25519, source routing, link-state, ROUTE_REQ, gateway/SSRF, BNS, Becetti Web, LAN discovery, rendezvous/relay, cache, multi-gateway, **أنفاق TCP (CONNECT-style)، DNS عبر الشبكة، `gateway.dns`/`gateway.tunnel.open`** |
+| CLI (`packages/cli`) | ✅ **يعمل** | `node`, `gateway`, `daemon`, **`station`** (بروكسي CONNECT + وكيل SNI شفّاف + SOCKS5 + DNS)، `relay`, `names`, `info` |
 | API محلي + SSE + Web UI (`apps/web`) | ✅ **يعمل** | لوحة الشبكة، متصفح عبر البوابة + أسماء BNS، **«البوابات»** (صحة/تحميل/فحص/قياس/اختيار)، «شبكتنا» (أسماء/استضافة/اكتشاف)، إدارة العقد |
 | **توزيع البوابات + التحويل عند التعطل** | ✅ **منفّذ ومختبَر** | اختيار حسب الصحة/التحميل/الكلفة، فحص RTT حقيقي، إسقاط سريع للبوابة الميتة، **تحويل مقيس 16–21 ms** (`tools/pilot.mjs`) |
 | تطبيق سطح المكتب (`apps/desktop`) | 🟡 كود Electron جاهز | لم يُشغَّل هنا (لا شاشة في بيئة البناء) — شغّله على جهازك: `npm run start:no-sandbox -w @becetti/desktop` |
-| تطبيق أندرويد (`apps/android`) | ✅ **APK مبني وموقّع** (`apps/android/Becetti-Internet.apk`, ~84 KB) + 🟡 لم يُشغَّل على هاتف | `./build-apk.sh` يبني بلا Android Studio/Gradle/SDK (kotlinc + aapt2 + R8 + apksigner). `apksigner verify` v2 = true، `aapt2 dump badging` package `internet.becetti.app` v0.3.0، 23/23 اختبار أسماء على JVM. **غلاف** يتصل بعقدة محلية عبر API (ليس محرك FUNP أصلي بعد) |
+| تطبيق أندرويد (`apps/android`) | ✅ **APK v0.4 مبني وموقّع** (`apps/android/Becetti-Internet.apk`, ~212 KB) + 🟡 لم يُشغَّل على هاتف | `./build-apk.sh` بلا Gradle/SDK (kotlinc + aapt2 + R8 + apksigner). v0.4.0، `internet.becetti.app`، 23/23 اختبار أسماء على JVM. **محرك FUNP أصلي بالكوتلن داخل التطبيق** (مختبَر تبادلياً ضد نواة Node) + VPN وضع المستخدم + اكتشاف المحطات + وضع العقدة |
 | Docker (`deploy/`) | 🟡 ملفات جاهزة | لم تُبنَ هنا (لا Docker في البيئة) |
+| محطة FREEWEB (`deploy/station/`) | ✅ سكربت تثبيت جاهز + 🟡 لم يُشغَّل على Pi حقيقي | `setup.sh`: hostapd + dnsmasq + nftables redirect + systemd + `becetti station`؛ يدعم `--dry-run` |
 | قياسات (`tools/benchmark.mjs`) | ✅ **أرقام حقيقية** | انظر `docs/research/04-results.md` |
 | مواصفة البروتوكول | ✅ `docs/whitepaper/02-funp-spec.md` | قابلة للتنفيذ بلغات أخرى |
 | تحليل الأمان | ✅ `docs/whitepaper/04-threat-model.md` | يذكر ما هو محمي وما ليس محمياً |
