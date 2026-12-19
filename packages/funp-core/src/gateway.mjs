@@ -46,6 +46,8 @@ export const DEFAULT_GATEWAY_POLICY = Object.freeze({
   cacheMaxEntries: 64,
   cacheMaxEntryBytes: 256 * 1024,
   cacheTtlMs: 60000,
+  /** Background uplink self-check interval (ms). 0 disables it. */
+  probeIntervalMs: 30000,
 });
 
 export class Gateway {
@@ -86,6 +88,19 @@ export class Gateway {
       startedAt: Date.now(),
     };
     this._clients = new Set();
+    const gatewayRef = this;
+    /**
+     * Live uplink health. `health` flips to false when the last upstream
+     * request failed with a transport error (DNS/TCP/timeout) and back to true
+     * on the next success; `latencyMs` is an EWMA of observed upstream fetch
+     * time; `load` is the number of in-flight gateway.http requests. These are
+     * announced to the mesh (ANNOUNCE.gwHealth) so clients prefer healthy,
+     * idle gateways.
+     */
+    this.health = true;
+    this.latencyMs = 0;
+    this.load = 0;
+    this._lastProbeAt = 0;
     this.node = new MeshNode({
       identity,
       network,
@@ -101,6 +116,17 @@ export class Gateway {
           policyNote,
           allowedHostsPattern: this.policy.allowedHosts.length ? this.policy.allowedHosts.join(',') : '*',
           maxBandwidthKbps: 0,
+        },
+        // Live getters: the node's ANNOUNCE reads these on every beacon, so
+        // the mesh always sees the gateway's current health/latency/load.
+        get health() {
+          return gatewayRef.health;
+        },
+        get latencyMs() {
+          return gatewayRef.latencyMs;
+        },
+        get load() {
+          return gatewayRef.load;
         },
       },
     });
@@ -120,8 +146,11 @@ export class Gateway {
         cacheTtlMs: this.policy.cacheTtlMs,
       },
       usage: this.usage,
+      health: this.health,
+      latencyMs: Math.round(this.latencyMs || 0),
+      load: this.load,
     }));
-    this.node.onRequest('gateway.stats', () => ({ ...this.usage, uniqueClients: this._clients.size }));
+    this.node.onRequest('gateway.stats', () => ({ ...this.usage, uniqueClients: this._clients.size, health: this.health, latencyMs: Math.round(this.latencyMs || 0), load: this.load }));
   }
 
   get nodeId() {
@@ -135,13 +164,57 @@ export class Gateway {
 
   async start(listen = { host: '0.0.0.0', port: 0 }) {
     await this.node.start(listen);
+    // Periodic uplink probe (self-check). It probes one allow-listed host with
+    // a HEAD request; if the policy has no allow-list we probe nothing (we do
+    // not make unsolicited outbound connections on the operator's behalf).
+    const probeMs = this.policy.probeIntervalMs;
+    if (Number.isFinite(probeMs) && probeMs > 0) {
+      this._probeTimer = setInterval(() => this._probeOnce().catch(() => {}), probeMs);
+      if (this._probeTimer.unref) this._probeTimer.unref();
+    }
     return this;
   }
 
   async stop() {
+    if (this._probeTimer) clearInterval(this._probeTimer);
+    this._probeTimer = null;
     // also stop any standalone HTTP endpoint if started
     await this.httpServer?.close();
     await this.node.stop();
+  }
+
+  /**
+   * One self-check: HEAD the first allow-listed host (a bare host becomes
+   * `https://host/`). Updates `health`/`latencyMs`. Never throws.
+   */
+  async _probeOnce() {
+    const host = (this.policy.allowedHosts || []).find((h) => typeof h === 'string' && h && !h.startsWith('127.') && h !== 'localhost');
+    if (!host) return;
+    const url = /^https?:\/\//i.test(host) ? host : `https://${host}/`;
+    const startedAt = Date.now();
+    try {
+      await fetchUrl(url, {
+        method: 'HEAD',
+        timeoutMs: Math.min(this.policy.requestTimeoutMs, 5000),
+        maxBytes: 4096,
+        allowedHosts: this.policy.allowedHosts.length ? this.policy.allowedHosts : null,
+        blockedHosts: this.policy.blockedHosts,
+        ...this.fetchOpts,
+      });
+      const rtt = Date.now() - startedAt;
+      this.latencyMs = this.latencyMs ? this.latencyMs * 0.7 + rtt * 0.3 : rtt;
+      this.health = true;
+      this._lastProbeAt = Date.now();
+    } catch (err) {
+      // A policy/SSRF refusal still proves the uplink is reachable; only a
+      // network error marks the gateway unhealthy.
+      if (err instanceof HttpFetchError && ['blocked_address', 'blocked_host', 'host_not_allowed', 'blocked_port'].includes(err.code)) {
+        this.health = true;
+      } else {
+        this.health = false;
+      }
+      this._lastProbeAt = Date.now();
+    }
   }
 
   /**
@@ -194,6 +267,8 @@ export class Gateway {
       this.usage.blocked++;
       return fail('busy: too many concurrent requests');
     }
+    this.load++;
+    const reqStartedAt = Date.now();
     try {
       const method = String(p.method || 'GET').toUpperCase();
       if (!this.policy.allowedMethods.includes(method)) {
@@ -243,6 +318,11 @@ export class Gateway {
       });
       this.usage.ok++;
       this.usage.bytesOut += res.body.length;
+      {
+        const rtt = Date.now() - reqStartedAt;
+        this.latencyMs = this.latencyMs ? this.latencyMs * 0.8 + rtt * 0.2 : rtt;
+        this.health = true;
+      }
       if (cacheable && !res.truncated && res.status === 200 && res.body.length <= (this.policy.cacheMaxEntryBytes || 0)) {
         this._cache.set(cacheKey, {
           status: res.status,
@@ -266,14 +346,18 @@ export class Gateway {
       if (err instanceof HttpFetchError) {
         if (err.code === 'blocked_address' || err.code === 'blocked_host' || err.code === 'host_not_allowed' || err.code === 'blocked_port' || err.code === 'bad_scheme') {
           this.usage.blocked++;
+          this.health = true; // the uplink answered (with a policy refusal)
         } else {
           this.usage.errors++;
+          this.health = false; // DNS/timeout/connection failure
         }
         return fail(`${err.code}: ${err.message}`);
       }
       this.usage.errors++;
+      this.health = false;
       return fail(`gateway_error: ${err.message}`);
     } finally {
+      this.load = Math.max(0, this.load - 1);
       this._releaseConcurrency(from);
     }
   }

@@ -31,6 +31,15 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/browserTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="6dp"
+        android:text="Becetti Web · أسماء داخل الشبكة"
+        android:textColor="#8EA3C4"
+        android:textSize="12sp" />
+
+    <TextView
         android:id="@+id/browserStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
