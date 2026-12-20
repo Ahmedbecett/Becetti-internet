@@ -64,7 +64,7 @@ node packages/cli/bin/becetti.mjs station --directory ./my-directory.txt
 
 غيره من الناس يستوردونه بـ `becetti dir import`.
 
-## على الهاتف (APK v0.6)
+## على الهاتف (APK v0.7)
 
 في شاشة «دليل البوابات — الإنترنت من أنحاء العالم»:
 

@@ -251,3 +251,36 @@ node tools/fieldtest.mjs --station <station-ip>
 - `packages/funp-core/test/kotlin-interop.test.mjs` — اختبار #8 (Kotlin عبر Line إلى مركز أقمار)
 - `docs/deploy-station.md` — دليل المحطة الميداني
 - `docs/verification.md` — مصفوفة «كل ميزة ومدى التحقق منها»
+
+
+---
+
+## 6) ربط مودم قمر حقيقي (v0.7)
+
+أمر واحد يعطيك الخطوات بأرقامها (لا يخترع أي عنوان — يستخدم ما تعطيه):
+
+```bash
+# مودم سيريال (Iridium / Thuraya / VSAT بمنفذ USB-سيريال)
+node packages/cli/bin/becetti.mjs sat-setup --modem serial --device /dev/ttyUSB0
+
+# مودم يفتح منفذ TCP
+node packages/cli/bin/becetti.mjs sat-setup --modem tcp --device 192.168.100.1:5000 --profile leo
+
+# وصلة إنترنت عادية من مودم VSAT/Starlink (router IP)
+node packages/cli/bin/becetti.mjs sat-setup --modem vsat --uplink 192.168.100.2:46656
+```
+
+أو شغّل الجسر مباشرة (بلا أي مكتبة أصلية — `fs` + `net` فقط):
+
+```bash
+node packages/cli/bin/becetti.mjs sat-bridge --device /dev/ttyUSB0 --bridge-port 46664
+node packages/cli/bin/becetti.mjs station --sat geo --lines 127.0.0.1:46664
+```
+
+- `--lines host:port` في المحطة يفتح وصلة FUNP ببروتوكول **Line** (إطار بطول 4 بايت) — نفس ما
+  يتكلمه `sat-relay` وجسر السيريال.
+- العناوين `line://host:port` صارت مقبولة مباشرة في `--lines` وفي الدليل (`directory`) وفي `sat-setup`.
+
+**ما أُثبت:** `packages/funp-core/test/sat-setup.test.mjs` — 3 اختبارات ✅: خطة لكل نوع مودم،
+جسر سيريال حقيقي على pseudo-terminal ينقل بايتات ذهاباً وإياباً، وعقدة تتصل بعنوان `line://` وتُنشئ
+وصلة FUNP مع `HubNetwork`. **ما لم يُثبَت:** 🟡 لا مودم قمر ولا قمر صناعي هنا.

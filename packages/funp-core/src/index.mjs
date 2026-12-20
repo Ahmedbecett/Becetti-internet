@@ -98,3 +98,4 @@ export {
   probeEntries,
   COMMUNITY_NETWORKS,
 } from './directory.mjs';
+export { SAT_SETUP_VERSION, SAT_BRIDGE_PORT, planSatSetup, startSerialBridge } from './sat-setup.mjs';

@@ -20,11 +20,12 @@
 | `node --check` على كل أدوات CLI | ✅ | هذه الجلسة |
 | `apps/android/test/run-tests.sh` (JVM) | **23/23 + 28/28 ✅** (Naming + Directory/StationSwitcher) | هذه الجلسة |
 | `node --test packages/funp-core/test/directory.test.mjs` | **4/4 ✅** (تحليل JSON/نص، تحقق، فحص وصول حقيقي WS+Line+منفذ مغلق) | هذه الجلسة |
+| `node --test packages/funp-core/test/sat-setup.test.mjs` | **3/3 ✅** (خطة كل نوع مودم + جسر سيريال على pty يمرّر بايتات + عقدة تتصل بـ `line://` وتُصافح) | هذه الجلسة |
 | `node --test packages/funp-core/test/offline-cache.test.mjs` | **2/2 ✅** (صفحة تُخزَّن وتُخدَم بعد إطفاء خادم الإنترنت، البقاء بعد إعادة التشغيل، `offline_miss` لصفحة غير محفوظة) | هذه الجلسة |
-| `npm test` (كامل) | **84/84 ✅** | هذه الجلسة |
+| `npm test` (كامل) | **87/87 ✅** | هذه الجلسة |
 | `station --directory … ` ثم `curl /__directory` | ✅ JSON فيه العنصران + `communityNetworks` | هذه الجلسة |
 | `becetti dir add/show/probe/networks` | ✅ (probe: منفذ مغلق = ✗ و exit=2) | هذه الجلسة |
-| بناء APK بلا Gradle/SDK (`./build-apk.sh`) | ✅ `Becetti-Internet.apk` **248 160 بايت**، v0.6 (versionCode 6)، R8، موقّع v2 | هذه الجلسة |
+| بناء APK بلا Gradle/SDK (`./build-apk.sh`) | ✅ `Becetti-Internet.apk` **248 159 بايت**، v0.7 (versionCode 7)، R8، موقّع v2، sha256 `fb106354…` | هذه الجلسة |
 
 ## 1) نواة FUNP (`packages/funp-core`)
 
@@ -75,8 +76,9 @@
 | **اكتشاف المحطات** (multicast + مسح الشبكة) | `StationScanner.kt` | مبني في APK، كود مُراجَع — **لم يُجرَّب على Wi-Fi محطة حقيقية** | 🟡 |
 | **قارئ المتصفح المدمج** (Becetti Web + gateway.http من العقدة المدمجة) | `BrowserActivity.kt` | الكود يُبنى؛ مسار الجلب مُختبَر على JVM عبر `FreewebNode.webGet/fetchHttp` | 🟡 (بلا WebView على جهاز) |
 | **وضع العقدة** (الهاتف مرحّل) | `MainActivity.kt` + `FreewebNode` | نفس المحرك المُختبَر تبادلياً | 🟡 |
-| بناء APK بلا Gradle/SDK + توقيع | `build-apk.sh` | `✅ APK 248 160 B، v0.6، R8` | ✅ |
+| بناء APK بلا Gradle/SDK + توقيع | `build-apk.sh` | `✅ APK 248 159 B، v0.7، R8` | ✅ |
 | اختبارات JVM للأسماء | `test/NamingTest.kt` | `run-tests.sh` 23/23 | ✅ |
+| **ربط مودم قمر حقيقي** (`sat-setup` خطط، `sat-bridge` جسر سيريال→TCP بلا مكتبات، `--lines line://…`) | `sat-setup.mjs`, `becetti sat-setup|sat-bridge`, `station --lines` | `sat-setup.test.mjs` 3/3 (pty + عقدة `line://` حقيقية) | ✅ (حلقة) / 🟡 بلا مودم حقيقي |
 | **دليل البوابات** (`name | host:port | note`, JSON `parseJson`, تنسيق) | `GatewayDirectory.kt` (+ `DirectoryStore.kt`) | `test/DirectoryTest.kt` — 28/28 على JVM (نفس الحالات كاختبار Node) + مبني في `classes.dex` | ✅ |
 | **التبديل التلقائي بين المحطات** عند `link_down` | `StationSwitcher.kt` + `BecettiVpnService.kt` | `test/DirectoryTest.kt`: يحاول بالترتيب حتى ينجح، ويدور عند انقطاع الرابط (dialer وهمي)؛ **مساره الحقيقي على هاتف 🟡** | ✅ منطق / 🟡 عتاد |
 | **جلب الدليل من المحطة** `GET /__directory` | `MainActivity.kt` (`directoryFetchButton`) | الخادم مُختبر بـ curl؛ زر الواجهة 🟡 (بلا جهاز) | 🟡 |
@@ -93,7 +95,7 @@
 
 1. **لا إنترنت عام من بيئة البناء** — كل «HTTP» في الاختبارات خادم محلي، وكل TLS
    شهادة موقّعة ذاتياً. لم يُفتح example.com فعلياً من هنا.
-2. **لا هاتف حقيقي** — APK v0.6 لم يُثبَّت على جهاز؛ VPN وWebView وWi-Fi يحتاجانك.
+2. **لا هاتف حقيقي** — APK v0.7 لم يُثبَّت على جهاز؛ VPN وWebView وWi-Fi يحتاجانك.
    التوقيع بمفتاح تصحيح (debug) — للتوزيع الجدي أعد التوقيع بمفتاحك.
 3. **لا Raspberry Pi / نقطة وصول حقيقية** — `setup.sh` لم يُنفَّذ على جهاز حقيقي.
 4. **لا قمر صناعي / مودم أقمار** — GEO محاكى بتأخير 300 ms باتجاه واحد على مقبس محلي

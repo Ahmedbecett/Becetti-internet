@@ -1,0 +1,91 @@
+name: build-apk
+
+# Builds the signed-by-debug-key Becetti-Internet APK in GitHub Actions
+# (no Android Studio, no Gradle — the repo's own build-apk.sh fetches its own
+# toolchain) and publishes it as a workflow artifact / GitHub Release so it can
+# be installed straight from GitHub.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'apps/android/**'
+      - 'packages/**'
+      - '.github/workflows/build-apk.yml'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'packages/**'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish the APK as a GitHub Release (true/false)'
+        required: false
+        default: 'false'
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 22 (for the test suite)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Python 3 + pip (toolchain wheels)
+        run: python3 --version && python3 -m pip --version
+
+      - name: Unit tests (Node)
+        run: npm install --ignore-scripts --no-audit --no-fund && npm test
+
+      - name: Build APK (build-apk.sh — no Gradle/SDK)
+        run: |
+          chmod +x apps/android/build-apk.sh apps/android/test/run-tests.sh
+          cd apps/android
+          ./build-apk.sh
+
+      - name: Android JVM tests
+        run: |
+          cd apps/android
+          bash test/run-tests.sh
+
+      - name: Read APK metadata
+        id: meta
+        run: |
+          APK=apps/android/Becetti-Internet.apk
+          ls -l "$APK"
+          echo "size=$(wc -c < "$APK")" >> "$GITHUB_OUTPUT"
+          echo "sha=$(sha256sum "$APK" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          VERSION=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' apps/android/app/src/main/AndroidManifest.xml)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=apk-v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Becetti-Internet-apk-${{ steps.meta.outputs.version }}
+          path: apps/android/Becetti-Internet.apk
+          retention-days: 90
+
+      - name: Publish GitHub Release (tag apk-v*, only when asked)
+        if: github.event_name == 'workflow_dispatch' && inputs.release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Becetti Internet APK ${{ steps.meta.outputs.version }}
+          body: |
+            APK built from the repository by GitHub Actions.
+
+            - version: ${{ steps.meta.outputs.version }}
+            - size: ${{ steps.meta.outputs.size }} bytes
+            - sha256: `${{ steps.meta.outputs.sha }}`
+            - signed with the Android debug key (for testing / sideloading)
+          files: apps/android/Becetti-Internet.apk

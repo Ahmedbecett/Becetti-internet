@@ -20,7 +20,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import dgram from 'node:dgram';
-import { MeshNode, Identity, MeshDnsResolver, startDnsForwarder, parseBecettiUrl, createLogger, satProfile, parseDirectory, COMMUNITY_NETWORKS, DIRECTORY_PATH } from '@becetti/funp-core';
+import { MeshNode, Identity, MeshDnsResolver, startDnsForwarder, parseBecettiUrl, createLogger, satProfile, parseDirectory, COMMUNITY_NETWORKS, DIRECTORY_PATH, createLineNetwork, LineNetwork } from '@becetti/funp-core';
 
 const DEFAULT_PROXY_PORT = 46661;
 const DEFAULT_DNS_PORT = 46662;
@@ -509,6 +509,13 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
     ...(args['fast'] ? { pingIntervalMs: 400, announceIntervalMs: 600, announceFloodIntervalMs: 1800, topoMaxAgeMs: 8000 } : {}),
     ...sat,
   };
+  // `--lines host:port,host:port` dials satellite/line peers (the sat-bridge or
+  // a remote modem) in ADDITION to the ordinary WebSocket mesh. The FUNP engine
+  // accepts extra line peers through its linePeers option; see MeshNode docs.
+  const linePeers = String(args.lines || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const node = new MeshNode({ identity, name: args.name || 'station', options, logger });
   await node.start({ host: args.host || '0.0.0.0', port: args.port !== undefined ? Number(args.port) : 46656 });
 
@@ -517,6 +524,10 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
     .map((s) => s.trim())
     .filter(Boolean);
   for (const p of peers) node.addPeer(p);
+  // Satellite/line peers (`--lines host:port,…`): the engine dials `line://`
+  // addresses with the length-prefixed FUNP line protocol (serial bridge,
+  // satellite hub, modem TCP port).
+  for (const lp of linePeers) node.addPeer(lp.startsWith('line://') ? lp : `line://${lp}`);
 
   const proxyHost = args['proxy-host'] || '127.0.0.1';
   const proxyPortWant = args['proxy-port'] !== undefined ? Number(args['proxy-port']) : args['fast'] ? 0 : DEFAULT_PROXY_PORT;
@@ -552,6 +563,7 @@ export async function runStation(args = {}, { loadIdentity } = {}) {
   console.log(`station node   : ${node.nodeId}  (${args.name || 'station'})`);
   console.log(`mesh port      : ${node.listeningPort}`);
   console.log(`peers          : ${peers.join(', ') || '(none — add --peers or LAN discovery)'}`);
+  if (linePeers.length) console.log(`line peers     : ${linePeers.join(', ')}  (satellite/line protocol)`);
   console.log(`proxy (HTTP)   : http://${proxy.host}:${proxy.port}   (CONNECT host:port + GET http://…)`);
   console.log(`socks5         : ${socks.host}:${socks.port}`);
   console.log(`dns forwarder  : ${dns.host}:${dns.port}/udp`);

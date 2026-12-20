@@ -16,7 +16,9 @@ import { WebSocketServer, WebSocket as NodeWebSocket } from 'ws';
 
 export function normalizeWsUrl(address) {
   const s = String(address);
-  if (/^wss?:\/\//i.test(s)) return s;
+  // Satellite/line peers keep their scheme: they speak the length-prefixed
+  // FUNP line protocol, not WebSocket.
+  if (/^(wss?|line):\/\//i.test(s)) return s;
   return `ws://${s}`;
 }
 
@@ -62,6 +64,12 @@ export class WsNetwork {
    */
   async dial(address, { timeoutMs = 6000 } = {}) {
     const url = normalizeWsUrl(address);
+    if (/^line:\/\//i.test(url)) {
+      // A line:// peer (satellite hub / serial bridge): dial with the line
+      // protocol. Imported lazily so network.mjs has no static dependency.
+      const { LineNetwork } = await import('./satellite.mjs');
+      return await new LineNetwork().dial(url, { timeoutMs });
+    }
     return await new Promise((resolve, reject) => {
       let settled = false;
       const ws = new NodeWebSocket(url, {

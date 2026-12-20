@@ -39,6 +39,9 @@ import {
   normalizeEntry,
   probeEntries,
   COMMUNITY_NETWORKS,
+  planSatSetup,
+  startSerialBridge,
+  SAT_BRIDGE_PORT,
 } from '@becetti/funp-core';
 import { daemonApi } from '../src/daemon.mjs';
 import { createUiServer } from '../src/ui-server.mjs';
@@ -106,6 +109,10 @@ Usage:
   becetti relay     [--port 46656] [--name NAME] [--peers ...]  (relay + rendezvous mediator for NAT'd peers)
   becetti sat-relay [--port 46656] [--ws-port 46663] [--name NAME] [--peers ...] [--sat geo|leo]
                     (satellite hub: line-protocol listener for satellite modems + WS listener for local stations)
+  becetti sat-setup [--modem serial|tcp|vsat|leo] [--device PATH|host:port] [--uplink host:port] [--profile geo|leo]
+                    (prints the exact commands to wire a real satellite modem to a station)
+  becetti sat-bridge [--device /dev/ttyUSB0] [--bridge-port 46664]
+                    (serial -> TCP line protocol bridge for satellite modems; no native deps)
   becetti dir       [--file DIR.txt|DIR.json]  (add ENTRY host:port | probe DIR | show) — shared gateway directory
   becetti info      [--data-dir ~/.becetti]
 
@@ -373,6 +380,53 @@ export async function runSatRelay(args = {}) {
 }
 
 
+/**
+ * `becetti sat-setup` — the wiring plan for a real satellite modem.
+ * It only prints commands that use the addresses the operator gives it.
+ */
+export async function runSatSetup(args = {}) {
+  const plan = planSatSetup({
+    modem: args.modem || (args.device ? 'serial' : 'vsat'),
+    device: args.device ? String(args.device) : null,
+    uplink: args.uplink ? String(args.uplink) : null,
+    profile: args.profile || args.sat || 'geo',
+    bridgePort: args['bridge-port'] !== undefined ? Number(args['bridge-port']) : SAT_BRIDGE_PORT,
+    dataDir: args['data-dir'] || null,
+  });
+  console.log(`sat-setup · ${plan.modem} · ${plan.profileLabel}`);
+  if (plan.lineAddress) console.log(`line address : ${plan.lineAddress}`);
+  console.log('');
+  plan.steps.forEach((st, i) => console.log(`${i + 1}) ${st}`));
+  console.log('');
+  console.log('commands:');
+  for (const c of plan.commands) console.log(`  ${c}`);
+  console.log('');
+  for (const n of plan.notes) console.log(`! ${n}`);
+  if (args.json) console.log('\n' + JSON.stringify(plan, null, 2));
+}
+
+/**
+ * `becetti sat-bridge` — serial ↔ TCP bridge for a satellite modem.
+ */
+export async function runSatBridge(args = {}) {
+  const device = args.device ? String(args.device) : null;
+  if (!device) throw new Error('usage: becetti sat-bridge --device /dev/ttyUSB0 [--bridge-port 46664]');
+  const logger = createLogger('becetti-bridge', { level: args.verbose ? 'debug' : 'info' });
+  const bridge = await startSerialBridge({
+    device,
+    host: args.host || '127.0.0.1',
+    bridgePort: args['bridge-port'] !== undefined ? Number(args['bridge-port']) : SAT_BRIDGE_PORT,
+    logger,
+  });
+  console.log(`serial device : ${device}`);
+  console.log(`line bridge   : ${bridge.address}  (length-prefixed FUNP links)`);
+  console.log(`point a station at it:  becetti station --sat ${args.sat || 'geo'} --lines ${bridge.address}`);
+  wireShutdown(async () => {
+    await bridge.close();
+  });
+  await new Promise(() => {});
+}
+
 const DEFAULT_DIR_FILE = path.join(DEFAULT_DATA_DIR, 'directory.json');
 
 /**
@@ -618,7 +672,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
-  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, 'sat-relay': runSatRelay, dir: runDir, names: runNames, info: runInfo }[cmd];
+  const run = { node: runNode, gateway: runGateway, daemon: runDaemon, station: runStationCmd, relay: runRelay, 'sat-relay': runSatRelay, 'sat-setup': runSatSetup, 'sat-bridge': runSatBridge, dir: runDir, names: runNames, info: runInfo }[cmd];
   if (!run) {
     usage();
     process.exit(cmd ? 1 : 0);
