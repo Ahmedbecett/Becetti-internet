@@ -152,11 +152,20 @@ step "3/8 Android platform + build tools"
 ANDROID_JAR=""; D8_JAR=""; APKSIGNER_JAR=""; ECJ_JAR=""; KEYSTORE=""; ZIPALIGN=""
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -n "$SDK" ] && [ -d "$SDK" ]; then
-  for p in "$SDK"/platforms/android-*/android.jar; do [ -f "$p" ] && ANDROID_JAR="$p"; done
+  # NOTE: `|| true` — with `set -e` a non-matching glob (GitHub runners ship an
+  # ANDROID_HOME with no platforms/ installed) would exit the whole script.
+  for p in "$SDK"/platforms/android-*/android.jar; do [ -f "$p" ] && ANDROID_JAR="$p" || true; done
   bt="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
   if [ -n "${bt:-}" ]; then
     for t in zipalign aapt2; do
-      if [ -x "$bt/$t" ]; then eval "$(echo "$t" | tr a-z A-Z)=\"$bt/$t\""; fi
+      if [ -x "$bt/$t" ]; then
+        # Prefer a REAL zipalign: the pip aapt2 wheel ships a stub `zipalign`
+        # that does nothing, and an unaligned APK fails the integrity check.
+        if [ "$t" = "zipalign" ] && ! "$bt/$t" 2>&1 | grep -qi "zip alignment"; then
+          continue
+        fi
+        eval "$(echo "$t" | tr a-z A-Z)=\"$bt/$t\""
+      fi
     done
   fi
 fi
