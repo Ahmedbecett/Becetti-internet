@@ -160,8 +160,18 @@ if [ -n "$SDK" ] && [ -d "$SDK" ]; then
     done
   fi
 fi
-if [ -z "$ANDROID_JAR" ]; then
-  if [ -f "$TC/minapk/tools/android.jar" ]; then
+# A real Android SDK (e.g. the GitHub Actions runner) provides android.jar and
+# the native tools aapt2/zipalign, but NOT the JVM jars d8.jar / apksigner.jar
+# and not the compiler jars ecj/debug.keystore. So download the minapk bundle
+# whenever ANY of those JVM jars is still missing, and fill the gaps from it.
+NEED_MINAPK=0
+[ -z "$ANDROID_JAR" ] && NEED_MINAPK=1
+[ -z "$D8_JAR" ] && NEED_MINAPK=1
+[ -z "$APKSIGNER_JAR" ] && NEED_MINAPK=1
+[ -z "$ECJ_JAR" ] && NEED_MINAPK=1
+[ -z "$KEYSTORE" ] && NEED_MINAPK=1
+if [ "$NEED_MINAPK" = "1" ]; then
+  if [ -f "$TC/minapk/tools/d8.jar" ]; then
     MINAPK="$TC/minapk/tools"; ok "cached minapk tools"
   else
     step "  downloading @drxiaozhi/minapk (npm pack: android.jar, d8, apksigner, ecj, debug.keystore)…"
@@ -172,11 +182,11 @@ if [ -z "$ANDROID_JAR" ]; then
     tar xzf "$TC/npm-minapk/$tgz" -C "$TC/minapk" --strip-components=1
     MINAPK="$TC/minapk/tools"
   fi
-  ANDROID_JAR="$MINAPK/android.jar"
-  D8_JAR="$MINAPK/d8.jar"
-  APKSIGNER_JAR="$MINAPK/apksigner.jar"
-  ECJ_JAR="$MINAPK/ecj-3.45.0.jar"
-  KEYSTORE="$MINAPK/debug.keystore"
+  [ -z "$ANDROID_JAR" ] && ANDROID_JAR="$MINAPK/android.jar"
+  [ -z "$D8_JAR" ] && D8_JAR="$MINAPK/d8.jar"
+  [ -z "$APKSIGNER_JAR" ] && APKSIGNER_JAR="$MINAPK/apksigner.jar"
+  [ -z "$ECJ_JAR" ] && ECJ_JAR="$MINAPK/ecj-3.45.0.jar"
+  [ -z "$KEYSTORE" ] && KEYSTORE="$MINAPK/debug.keystore"
 fi
 [ -f "$ANDROID_JAR" ] || die "android.jar not found"
 [ -f "$D8_JAR" ] || die "d8.jar not found"
