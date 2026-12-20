@@ -1,7 +1,11 @@
 package internet.becetti.app
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
@@ -20,6 +24,7 @@ class MainActivity : Activity() {
     private lateinit var apiInput: EditText
     private lateinit var statusText: TextView
     private lateinit var connectionState: TextView
+    private lateinit var wifiState: TextView
     private lateinit var gatewaysText: TextView
     private var polling = false
 
@@ -31,8 +36,23 @@ class MainActivity : Activity() {
         apiInput = findViewById(R.id.apiInput)
         statusText = findViewById(R.id.statusText)
         connectionState = findViewById(R.id.connectionState)
+        wifiState = findViewById(R.id.wifiState)
         gatewaysText = findViewById(R.id.gatewaysText)
         apiInput.setText(settings.apiBase)
+        wifiState.text = networkSummary()
+
+        findViewById<Button>(R.id.wifiButton).setOnClickListener {
+            val wifiSettings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(android.provider.Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+            }
+            try {
+                startActivity(wifiSettings)
+            } catch (_: Exception) {
+                startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
+            }
+        }
 
         findViewById<Button>(R.id.saveApiButton).setOnClickListener {
             val value = apiInput.text.toString().trim()
@@ -81,6 +101,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshOnce() {
+        wifiState.text = networkSummary()
         val base = settings.apiBase
         Bg.run({
             val client = BecettiApi(base)
@@ -123,6 +144,23 @@ class MainActivity : Activity() {
                 connectionState.setTextColor(0xFFEF4444.toInt())
                 statusText.text = "تأكد من تشغيل:\n  becetti daemon\nعلى الحاسوب، ثم:\n  adb forward tcp:46657 tcp:46657\nأو ضع عنوان العقدة في الحقل أعلاه.\n\n${snap.error ?: ""}"
             }
+        }
+    }
+
+    private fun networkSummary(): String {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = manager.activeNetwork
+            ?: return "حالة اتصال الهاتف: لا توجد شبكة متصلة. اختر Wi‑Fi متاحاً ومصرّحاً به."
+        val caps = manager.getNetworkCapabilities(active)
+            ?: return "حالة اتصال الهاتف: تعذّر تحديد نوع الشبكة."
+        val verified = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val internet = if (verified) "يوجد اتصال إنترنت" else "لم يتم التحقق من الوصول للإنترنت"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "حالة الهاتف: Wi‑Fi متصل — $internet."
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "حالة الهاتف: شبكة الهاتف — $internet؛ التطبيق لا يضيف رصيداً ولا يتجاوز الباقة."
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "حالة الهاتف: Ethernet — $internet."
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "حالة الهاتف: VPN نشط — $internet."
+            else -> "حالة الهاتف: شبكة متصلة — $internet."
         }
     }
 

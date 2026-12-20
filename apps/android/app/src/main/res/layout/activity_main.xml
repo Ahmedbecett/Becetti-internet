@@ -32,9 +32,24 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:padding="10dp"
-            android:text="جاري الاتصال…"
+            android:text="جاري الاتصال بمحرك Becetti…"
             android:textColor="#FCD34D"
             android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/wifiState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:text="حالة اتصال الهاتف: جاري الفحص…"
+            android:textColor="#8EA3C4"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/wifiButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="اختيار شبكة Wi‑Fi متاحة بإذن مالكها" />
 
         <LinearLayout
             android:layout_width="match_parent"

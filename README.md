@@ -9,6 +9,10 @@
   <code>FUNP v1</code> · <code>Node.js 22</code> · <code>64 tests passing</code> · <code>R&amp;D prototype</code>
 </p>
 
+> **تنزيل أندرويد:** [تحميل APK مباشرة من GitHub](https://github.com/Ahmedbecett/Becetti-internet/raw/refs/heads/arena/5f6392ee-becetti-internet/apps/android/Becetti-Internet.apk) · [شرح التثبيت والتشغيل](apps/android/README.md)
+>
+> **مهم:** لا يستطيع أي تطبيق إنشاء إنترنت مجاني أو تجاوز انتهاء باقة المشغّل. التطبيق يحتاج اتصالاً فعلياً عبر Wi‑Fi/شبكة محلية وبوابة إنترنت يملكها أو أذن مشغّلها بمشاركتها. إذا لم يتوفر أي اتصال أو بوابة مصرّح بها، فلن يفتح مواقع الإنترنت.
+
 ---
 
 ## ما هذا المشروع؟ (بصدق)
@@ -58,7 +62,7 @@
 | API محلي + SSE + Web UI (`apps/web`) | ✅ **يعمل** | لوحة الشبكة، متصفح عبر البوابة + أسماء BNS، **«البوابات»** (صحة/تحميل/فحص/قياس/اختيار)، «شبكتنا» (أسماء/استضافة/اكتشاف)، إدارة العقد |
 | **توزيع البوابات + التحويل عند التعطل** | ✅ **منفّذ ومختبَر** | اختيار حسب الصحة/التحميل/الكلفة، فحص RTT حقيقي، إسقاط سريع للبوابة الميتة، **تحويل مقيس 16–21 ms** (`tools/pilot.mjs`) |
 | تطبيق سطح المكتب (`apps/desktop`) | 🟡 كود Electron جاهز | لم يُشغَّل هنا (لا شاشة في بيئة البناء) — شغّله على جهازك: `npm run start:no-sandbox -w @becetti/desktop` |
-| تطبيق أندرويد (`apps/android`) | ✅ **APK مبني وموقّع** (`apps/android/Becetti-Internet.apk`, ~84 KB) + 🟡 لم يُشغَّل على هاتف | `./build-apk.sh` يبني بلا Android Studio/Gradle/SDK (kotlinc + aapt2 + R8 + apksigner). `apksigner verify` v2 = true، `aapt2 dump badging` package `internet.becetti.app` v0.3.0، 23/23 اختبار أسماء على JVM. **غلاف** يتصل بعقدة محلية عبر API (ليس محرك FUNP أصلي بعد) |
+| تطبيق أندرويد (`apps/android`) | ✅ **APK مبني وموقّع** (`apps/android/Becetti-Internet.apk`, ~87 KB، v0.4.0) + 🟡 لم يُشغَّل على هاتف | يفتح لوحة Wi‑Fi النظامية لاختيار شبكة متاحة بإذن المستخدم ويعرض نوع الاتصال وحالة التحقق من الإنترنت؛ لا يبحث عن شبكات خفية ولا يتجاوز فوترة المشغّل. ما زال متصفح FUNP يحتاج عقدة على حاسوب/شبكة، وليس VPN نظامياً لكل التطبيقات. البناء بـ `./build-apk.sh`؛ APK debug للتجربة فقط. |
 | Docker (`deploy/`) | 🟡 ملفات جاهزة | لم تُبنَ هنا (لا Docker في البيئة) |
 | قياسات (`tools/benchmark.mjs`) | ✅ **أرقام حقيقية** | انظر `docs/research/04-results.md` |
 | مواصفة البروتوكول | ✅ `docs/whitepaper/02-funp-spec.md` | قابلة للتنفيذ بلغات أخرى |
@@ -97,7 +101,7 @@ node tools/sim.mjs --nodes 5 --gateway
 #   ثم افتح http://127.0.0.1:42000  (أي عقدة) وجرّب:  http://site.example:8080/
 
 # 5) تطبيق أندرويد: ابنِ الـ APK من داخل المستودع (بلا Android Studio/Gradle/SDK)
-cd apps/android && ./build-apk.sh           # ← Becetti-Internet.apk (موقّع، ~84 KB)
+cd apps/android && ./build-apk.sh           # ← Becetti-Internet.apk v0.4.0 (موقّع، ~87 KB)
 ./test/run-tests.sh                         # 23/23 اختبار لمنطق الأسماء (JVM عادي)
 adb install -r Becetti-Internet.apk         # على هاتف USB debugging مفعّل
 adb forward tcp:46657 tcp:46657             # ← التطبيق يتصل بـ http://127.0.0.1:46657

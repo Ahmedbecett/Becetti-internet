@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="internet.becetti.app"
-    android:versionCode="3"
-    android:versionName="0.3.0">
+    android:versionCode="4"
+    android:versionName="0.4.0">
 
     <!-- INTERNET: to talk to the local FUNP daemon (127.0.0.1) and to fetch pages through it -->
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
