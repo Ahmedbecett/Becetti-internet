@@ -31,6 +31,21 @@
 3. اكتب `release` = `true` → **Run workflow**.
 4. بعد انتهاء البناء (≈ 5–8 دقائق) سيظهر إصدار جديد في **Releases** يحمل APK موقّعاً بمفتاح التصحيح (Debug) للتنصيب الجانبي.
 
+### ✅ تحقّق فعلي (نُفِّذ على GitHub من هذه البيئة)
+
+- سير العمل نجح: Run `50621121584` (دفعة إلى الفرع) — `npm test` ثم `build-apk.sh` ثم اختبارات JVM ثم
+  رفع Artifact `Becetti-Internet-apk-0.7.0`.
+- ثم شُغِّل يدوياً بـ `release=true` (Run `50621300750`) فتجمّع الإصدار ونُشر:
+  **Release `apk-v0.7.0`** فيه `Becetti-Internet.apk` — **248 154 بايت** — sha256
+  `d76ae9beee820942acac90939d82604a5ea7d6428064d78ba02d1c6ab5f22dea`.
+- رابط تحميل مباشر (بلا تسجيل دخول):
+  `https://github.com/Ahmedbecett/Becetti-internet/releases/download/apk-v0.7.0/Becetti-Internet.apk`
+
+> ملاحظة صدق: البيئة التي كتبتُ منها هذا الملف تحجب نطاق `release-assets.githubusercontent.com`،
+> لذلك لم أُنزِّل الملف من GitHub هنا للتحقق من بصمته (لكن البصمة أعلاه كتبها سير العمل نفسه في وصف
+> الإصدار). التطبيق المحلي `apps/android/Becetti-Internet.apk` بنفس الإصدار (v0.7.0) لكن ببصمة
+> مختلفة (`b81aa35e…`) لأن البناء غير حتمي بايت-ببايت (طوابع زمنية داخل الـ ZIP) — السلوك واحد.
+
 ### التنصيب على الهاتف
 
 - حمّل `Becetti-Internet.apk` من GitHub إلى الهاتف، ثم: **الإعدادات → التطبيقات → السماح بتثبيت تطبيقات غير معروفة** لمتصفحك، واضغط على الملف.

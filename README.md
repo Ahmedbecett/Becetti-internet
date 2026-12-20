@@ -67,7 +67,7 @@
 | **متصفح التطبيق بلا daemon خارجي** | ✅ في APK + 🟡 لم يُجرَّب على جهاز | `BrowserActivity` يجلب من **العقدة المدمجة**: `fetchHttp` (gateway.http مع تبديل بوابات) و`webGet` + سجل BNS داخل التطبيق (`names.list` + `bns.name`). مُختبَر تبادلياً مع نواة Node (اختبار #7a/#7b/#8 في `kotlin-interop.test.mjs`). |
 | **APK v0.5** | ✅ مبني | `apps/android/Becetti-Internet.apk` — 232 485 بايت، versionCode 5 / 0.5.0، R8، v2-signed (debug)، minSdk 24 / target 34. |
 | **مصفوفة تحقق شاملة** | ✅ `docs/verification.md` | جدول لكل ميزة في المستودع: ما أثبتها، بأي اختبار، وحالتها (✅ / 🟡). |
-| **بناء APK من GitHub** (Actions → Artifact/Release) | ✅ `.github/workflows/build-apk.yml`, `docs/github-apk.md` | السير يُشغّل `npm test` + `build-apk.sh` + اختبارات JVM ويرفع `Becetti-Internet.apk`؛ 🟡 لم يُشغَّل على GitHub بعد. |
+| **بناء APK من GitHub** (Actions → Artifact/Release) | ✅ `.github/workflows/build-apk.yml`, `docs/github-apk.md` | ✅ نجح على GitHub (Run `50621121584`) ونُشر **Release `apk-v0.7.0`** (248 154 بايت): https://github.com/Ahmedbecett/Becetti-internet/releases/download/apk-v0.7.0/Becetti-Internet.apk |
 | **ربط مودم قمر حقيقي** | ✅ `sat-setup.mjs`, `becetti sat-setup`, `becetti sat-bridge`, `station --lines line://…` | `sat-setup.test.mjs` 3/3 (جسر على pty + عقدة `line://` حقيقية) — بلا مودم حقيقي 🟡 |
 | **التصفّح عند نفاد الباقة (كاش أوفلاين)** | ✅ `gateway --offline-cache/--offline`, `docs/offline.md` | كل صفحة تُفتح أثناء وجود إنترنت تُحفظ على القرص وتُفتح لاحقاً بلا إنترنت (`offline:true`, `stale`, `ageMs`). HTTPS لا يُخزَّن إطلاقاً. |
 | **دليل البوابات (عربي)** | ✅ `docs/directory.md` | صيغة الدليل، `becetti dir add/show/probe/import/networks`، `/__directory` على المحطة، والتبديل التلقائي في التطبيق. |

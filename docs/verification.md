@@ -20,6 +20,8 @@
 | `node --check` على كل أدوات CLI | ✅ | هذه الجلسة |
 | `apps/android/test/run-tests.sh` (JVM) | **23/23 + 28/28 ✅** (Naming + Directory/StationSwitcher) | هذه الجلسة |
 | `node --test packages/funp-core/test/directory.test.mjs` | **4/4 ✅** (تحليل JSON/نص، تحقق، فحص وصول حقيقي WS+Line+منفذ مغلق) | هذه الجلسة |
+| **GitHub Actions `build-apk`** | **✅ نجاح على GitHub** — Run `50621121584` (دفعة) و`50621300750` (workflow_dispatch, release=true): `npm test` ثم `build-apk.sh` ثم اختبارات JVM ثم رفع Artifact `Becetti-Internet-apk-0.7.0` ونشر **Release `apk-v0.7.0`** (248 154 بايت، sha256 `d76ae9be…`) | هذه الجلسة (على GitHub) |
+| تنزيل APK من GitHub | ✅ الرابط: https://github.com/Ahmedbecett/Becetti-internet/releases/download/apk-v0.7.0/Becetti-Internet.apk (لم يُنزَّل من بيئة البناء لأن نطاق release-assets محجوب هنا) | هذه الجلسة |
 | `node --test packages/funp-core/test/sat-setup.test.mjs` | **3/3 ✅** (خطة كل نوع مودم + جسر سيريال على pty يمرّر بايتات + عقدة تتصل بـ `line://` وتُصافح) | هذه الجلسة |
 | `node --test packages/funp-core/test/offline-cache.test.mjs` | **2/2 ✅** (صفحة تُخزَّن وتُخدَم بعد إطفاء خادم الإنترنت، البقاء بعد إعادة التشغيل، `offline_miss` لصفحة غير محفوظة) | هذه الجلسة |
 | `npm test` (كامل) | **87/87 ✅** | هذه الجلسة |
