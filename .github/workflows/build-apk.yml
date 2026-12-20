@@ -50,7 +50,17 @@ jobs:
         run: |
           chmod +x apps/android/build-apk.sh apps/android/test/run-tests.sh
           cd apps/android
-          ./build-apk.sh
+          bash -x ./build-apk.sh 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Upload build log (always — so failures are diagnosable)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_id }}
+          path: apps/android/build.log
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Android JVM tests
         run: |
