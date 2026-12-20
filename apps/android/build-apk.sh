@@ -125,11 +125,32 @@ export PATH="$JAVA_BIN:$PATH"
 # 2) Kotlin compiler. Prefer PATH, then cache, then npm `kotlin-compiler`.
 # ---------------------------------------------------------------------------
 step "2/8 Kotlin compiler"
-if [ -x "$TC/kotlinc/bin/kotlinc" ]; then
-  KOTLINC="$TC/kotlinc/bin/kotlinc"; ok "cached kotlinc"
-elif command -v kotlinc >/dev/null 2>&1; then
-  KOTLINC="$(command -v kotlinc)"; ok "system kotlinc"
+# Resolve a kotlinc AND its kotlin-stdlib.jar. A distro kotlinc (e.g. the
+# GitHub runner's /usr/bin/kotlinc) may keep the stdlib elsewhere or not ship
+# it at all — in that case fall back to the cached/npm compiler which always
+# bundles lib/kotlin-stdlib.jar.
+stdlib_for() { # stdlib_for <kotlinc-path> -> prints the jar path or nothing
+  local kc real home
+  kc="$1"
+  real="$(readlink -f "$kc" 2>/dev/null || echo "$kc")"
+  for home in "$(dirname "$(dirname "$kc")")" "$(dirname "$(dirname "$real")")" /usr/share/kotlin /usr/lib/kotlin; do
+    if [ -f "$home/lib/kotlin-stdlib.jar" ]; then echo "$home/lib/kotlin-stdlib.jar"; return 0; fi
+  done
+  # last resort: look next to the compiler jar
+  local found
+  found="$(find "$(dirname "$real")/.." -maxdepth 3 -name 'kotlin-stdlib.jar' 2>/dev/null | head -1 || true)"
+  [ -n "$found" ] && echo "$found"
+}
+KOTLINC=""
+KOTLIN_STDLIB=""
+if [ -x "$TC/kotlinc/bin/kotlinc" ] && [ -f "$TC/kotlinc/lib/kotlin-stdlib.jar" ]; then
+  KOTLINC="$TC/kotlinc/bin/kotlinc"; KOTLIN_STDLIB="$TC/kotlinc/lib/kotlin-stdlib.jar"; ok "cached kotlinc"
+elif command -v kotlinc >/dev/null 2>&1 && KOTLIN_STDLIB="$(stdlib_for "$(command -v kotlinc)")" && [ -n "$KOTLIN_STDLIB" ]; then
+  KOTLINC="$(command -v kotlinc)"; ok "system kotlinc (+ $KOTLIN_STDLIB)"
 else
+  if command -v kotlinc >/dev/null 2>&1; then
+    say "    (system kotlinc has no kotlin-stdlib.jar — using the npm compiler instead)"
+  fi
   step "  downloading kotlin-compiler (npm pack)…"
   command -v npm >/dev/null 2>&1 || die "need npm to download the Kotlin compiler (or install kotlinc manually)"
   mkdir -p "$TC/npm-kt"
@@ -141,8 +162,10 @@ else
   [ -x "$KOTLINC" ] || die "kotlinc not found after extraction"
   ok "kotlinc $(cat "$TC/kotlinc/build.txt" 2>/dev/null || echo '')"
 fi
-KOTLIN_STDLIB="$(dirname "$(dirname "$KOTLINC")")/lib/kotlin-stdlib.jar"
-[ -f "$KOTLIN_STDLIB" ] || die "kotlin-stdlib.jar not found next to kotlinc (looked at $KOTLIN_STDLIB)"
+if [ -z "${KOTLIN_STDLIB:-}" ]; then
+  KOTLIN_STDLIB="$(dirname "$(dirname "$KOTLINC")")/lib/kotlin-stdlib.jar"
+fi
+[ -f "$KOTLIN_STDLIB" ] || die "kotlin-stdlib.jar not found (looked at $KOTLIN_STDLIB)"
 
 # ---------------------------------------------------------------------------
 # 3) android.jar + d8 + apksigner + ecj + debug.keystore
