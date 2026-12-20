@@ -50,8 +50,17 @@ jobs:
         run: |
           chmod +x apps/android/build-apk.sh apps/android/test/run-tests.sh
           cd apps/android
-          bash -x ./build-apk.sh 2>&1 | tee build.log
-          exit ${PIPESTATUS[0]}
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          ls "${ANDROID_HOME:-/nonexistent}" 2>/dev/null | head -10 || true
+          set +e
+          bash -x ./build-apk.sh > build.log 2>&1
+          code=$?
+          set -e
+          tail -20 build.log
+          if [ "$code" -ne 0 ]; then
+            tail -12 build.log | while IFS= read -r l; do echo "::error::$l"; done
+            exit "$code"
+          fi
 
       - name: Upload build log (always — so failures are diagnosable)
         if: always()
