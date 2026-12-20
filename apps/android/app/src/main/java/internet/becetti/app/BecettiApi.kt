@@ -52,6 +52,8 @@ data class LinkInfo(val nodeId: String, val direction: String, val rttMs: Int, v
 data class GatewayInfo(
     val nodeId: String,
     val name: String,
+    val operator: String,
+    val policyNote: String,
     val allowedHosts: String,
     val cost: Double?,
     val healthy: Boolean = true,
@@ -161,6 +163,8 @@ class BecettiApi(val base: String) {
                 GatewayInfo(
                     nodeId = g.optString("nodeId"),
                     name = info?.optString("name", "") ?: "",
+                    operator = info?.optString("operator", "") ?: "",
+                    policyNote = info?.optString("policyNote", "") ?: "",
                     allowedHosts = info?.optString("allowedHostsPattern", "*") ?: "*",
                     cost = if (g.isNull("cost")) null else g.optDouble("cost"),
                     healthy = health?.optBoolean("ok", true) ?: true,

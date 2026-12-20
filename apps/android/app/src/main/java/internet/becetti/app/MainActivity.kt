@@ -136,7 +136,9 @@ class MainActivity : Activity() {
                     snap.gateways.joinToString("\n") { g ->
                         val mark = if (g.healthy) "●" else "○"
                         val lat = g.latencyMs?.let { " · ${it} ms" } ?: ""
-                        "$mark ${g.name.ifEmpty { g.nodeId.take(8) }} · كلفة ${g.cost?.let { String.format("%.1f", it) } ?: "—"} · تحميل ${g.load}$lat"
+                        val operator = g.operator.ifBlank { "مشغّل معلَن غير موثّق" }
+                        val policy = g.policyNote.takeIf { it.isNotBlank() }?.let { " · السياسة: $it" } ?: ""
+                        "$mark ${g.name.ifEmpty { g.nodeId.take(8) }} · المشغّل المُعلَن: $operator$policy · كلفة ${g.cost?.let { String.format("%.1f", it) } ?: "—"} · تحميل ${g.load}$lat"
                     }
                 }
             } else {

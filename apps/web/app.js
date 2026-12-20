@@ -129,7 +129,7 @@ function renderStatus(st) {
         (g) => `<div class="row">
           <span class="mono">${esc(short(g.nodeId))}…</span>
           <span class="tag gw">بوابة</span>
-          <span class="muted small">${esc(g.info?.name || '')} ${g.info?.allowedHostsPattern && g.info.allowedHostsPattern !== '*' ? '· مضيفون: ' + esc(g.info.allowedHostsPattern) : ''} · التكلفة ${g.cost ?? '—'}</span>
+          <span class="muted small">${esc(g.info?.name || '')} · المشغّل المُعلَن: ${esc(g.info?.operator || 'مشغّل معلَن غير موثّق')} ${g.info?.policyNote ? '· السياسة: ' + esc(g.info.policyNote) : ''} ${g.info?.allowedHostsPattern && g.info.allowedHostsPattern !== '*' ? '· مضيفون: ' + esc(g.info.allowedHostsPattern) : ''} · التكلفة ${g.cost ?? '—'}</span>
         </div>`,
       )
       .join('');
@@ -316,6 +316,8 @@ function renderGateways(st) {
         const probe = lastProbe?.find((p) => p.nodeId === g.nodeId);
         const name = g.info?.name || g.nodeId.slice(0, 8);
         const policy = g.info?.allowedHostsPattern && g.info.allowedHostsPattern !== '*' ? `مضيفون: ${esc(g.info.allowedHostsPattern)}` : 'كل المضيفين';
+        const operator = esc(g.info?.operator || 'مشغّل معلَن غير موثّق');
+        const policyNote = g.info?.policyNote ? ` · ${esc(g.info.policyNote)}` : '';
         return `<div class="gw-row ${i === 0 ? 'best' : ''}">
           <span class="gw-dot ${ok ? 'ok' : 'bad'}" title="${ok ? 'سليمة' : 'غير سليمة'}"></span>
           <span class="gw-name">${esc(name)}</span>
@@ -325,7 +327,7 @@ function renderGateways(st) {
           <span class="tag">تحميل ${h.load ?? 0}${h.inflight ? ` · جارٍ ${h.inflight}` : ''}</span>
           ${h.latencyMs != null ? `<span class="tag">${h.latencyMs} ms</span>` : ''}
           ${probe ? `<span class="tag ${probe.ok ? 'ok' : 'bad'}">RTT ${probe.ok ? probe.rttMs + ' ms' : 'فشل'}</span>` : ''}
-          <span class="muted small">${policy}</span>
+          <span class="muted small">${policy} · المشغّل المُعلَن: ${operator}${policyNote}</span>
           <span class="gw-meta">
             <button class="btn btn-ghost btn-sm" data-gw-test="${esc(g.nodeId)}">اختبر</button>
           </span>

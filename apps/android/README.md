@@ -2,7 +2,7 @@
 
 ## تنزيل مباشر
 
-[تحميل Becetti-Internet.apk v0.4.0 من GitHub](https://github.com/Ahmedbecett/Becetti-internet/raw/refs/heads/arena/5f6392ee-becetti-internet/apps/android/Becetti-Internet.apk)
+[تحميل Becetti-Internet.apk v0.6.0 من GitHub](https://github.com/Ahmedbecett/Becetti-internet/raw/refs/heads/arena/5f6392ee-becetti-internet/apps/android/Becetti-Internet.apk)
 
 على Android قد تحتاج إلى السماح بالتثبيت من مصدر خارجي. افحص الملف/المصدر قبل التثبيت، ولا تثبّته إلا إذا كنت تثق بالمشروع.
 
@@ -17,7 +17,7 @@
 ## ✅ APK جاهز — من داخل المستودع
 
 ```
-apps/android/Becetti-Internet.apk              (86,802 bytes ≈ 87 KB، v0.4.0، موقّع بمفتاح debug، APK Signature Scheme v2)
+apps/android/Becetti-Internet.apk              (86,802 bytes ≈ 87 KB، v0.6.0، موقّع بمفتاح debug، APK Signature Scheme v2)
 apps/android/build/Becetti-Internet.apk        (نفس الملف، ناتج البناء في build/ المستثناة من Git)
 ```
 الملف مضمّن في المستودع أيضاً (`apps/android/Becetti-Internet.apk`) حتى تستطيع تنزيله
@@ -67,7 +67,7 @@ Gradle ولا حزم Android SDK. السكربت يحمّل الأدوات مر�
 ```
 
 فحوص ما بعد البناء (مُنفَّذة):
-- `aapt2 dump badging`: ‏`package internet.becetti.app`, `versionCode 4`, `versionName 0.4.0`,
+- `aapt2 dump badging`: ‏`package internet.becetti.app`, `versionCode 6`, `versionName 0.6.0`,
   `sdkVersion 24`, `targetSdkVersion 34`, `launchable-activity .MainActivity`.
 - `apksigner verify`: `Verifies` — v2 scheme = true؛ الشهادة `CN=Android Debug`.
 - `unzip -v`: ‏`resources.arsc` و`classes.dex` **Stored** ومحاذَيان على 4KB (‏`mod 4096 == 0`).
@@ -84,7 +84,7 @@ Gradle ولا حزم Android SDK. السكربت يحمّل الأدوات مر�
 - **حالة اتصال الهاتف**: يوضح Wi‑Fi/الشبكة الخلوية/لا اتصال، وهل تحقق Android من توفر الإنترنت.
 - **اختيار Wi‑Fi**: يفتح لوحة إعدادات Wi‑Fi الرسمية في Android ليختار المستخدم شبكة مسموحاً بها بنفسه؛ التطبيق لا يمسح الشبكات ولا يخزن كلمات مرورها ولا يتصل خفية.
 - **الشاشة الرئيسية**: حالة العقدة من `/api/status` (روابط، عقد، بوابات، RTT، حزم،
-  أسماء BNS، حالة الاكتشاف)، وقائمة البوابات مع الصحة/التحميل/الزمن، وزر
+  أسماء BNS، حالة الاكتشاف)، وقائمة البوابات مع اسم المشغّل والسياسة المعلنة والصحة/التحميل/الزمن؛ هذه البيانات لا تثبت الهوية التجارية. وزر
   **فحص البوابات (RTT حقيقي)** → `POST /api/gateways/probe`، وتحديث كل 2.5 ثانية.
 - **المتصفح**:
   - `اسم.becetti` / `.freeweb` / `.bns` / اسم مجرد / `becetti://…` → من **داخل الشبكة**
@@ -107,6 +107,7 @@ npm install
 # الطرفية الأولى: بوابة على جهاز يملك اتصال الإنترنت أو لديه إذن بمشاركته.
 node packages/cli/bin/becetti.mjs gateway \
   --listen 127.0.0.1:46656 --name community-gateway \
+  --operator "اسم الجهة بموافقتها" --policy-note "وصول مجتمعي تجريبي" \
   --allowed-hosts wikipedia.org,example.org
 # الطرفية الثانية: عقدة الهاتف/العميل على الجهاز نفسه.
 node packages/cli/bin/becetti.mjs daemon \

@@ -80,8 +80,9 @@ function usage() {
 Usage:
   becetti node      [--port 46656] [--data-dir ~/.becetti] [--name NAME] [--peers host:port,...] [--web-port 46657]
                     [--site DIR] [--site-name NAME] [--no-discovery] [--discovery-port 46656]
-  becetti gateway   [--port 46656] [--name NAME] [--peers ...] [--allowed-hosts a.com,b.com] [--rate-limit 120] [--web-port 8080]
-                    [--cache-entries 64] [--cache-ttl 60000] [--no-discovery]
+  becetti gateway   [--port 46656] [--name NAME] [--operator PROVIDER] [--policy-note TEXT] [--peers ...]
+                    [--allowed-hosts a.com,b.com] [--rate-limit 120] [--web-port 8080] [--cache-entries 64] [--cache-ttl 60000]
+                    [--no-discovery]
   becetti daemon    [--port 46656] [--name NAME] [--peers ...] [--local-port 46657] [--site DIR] [--site-name NAME] [--no-discovery]
   becetti relay     [--port 46656] [--name NAME] [--peers ...]  (relay + rendezvous mediator for NAT'd peers)
   becetti info      [--data-dir ~/.becetti]

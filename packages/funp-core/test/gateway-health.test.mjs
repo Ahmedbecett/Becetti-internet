@@ -37,11 +37,13 @@ async function startUpstream(body = 'ok') {
   return { server, port: server.address().port };
 }
 
-async function startGateway(seed, upstreamPort, extraPolicy = {}) {
+async function startGateway(seed, upstreamPort, extraPolicy = {}, metadata = {}) {
   const identity = Identity.fromSeed(Buffer.alloc(32, seed), `gw${seed}`);
   const gw = new Gateway({
     identity,
     name: `gw${seed}`,
+    operator: metadata.operator || '',
+    policyNote: metadata.policyNote || '',
     options: { ...FAST },
     policy: {
       allowedHosts: ['127.0.0.1'],
@@ -68,7 +70,7 @@ const link = (node, gw) => node.addPeer(`ws://127.0.0.1:${gw.port}`, { autoRecon
 
 test('gatewayDescriptions: health, load and latency are visible to mesh clients', async () => {
   const up = await startUpstream('hello');
-  const gw = await startGateway(60, up.port);
+  const gw = await startGateway(60, up.port, {}, { operator: 'Example Community ISP', policyNote: 'Authorized public access' });
   const client = await startClient(61);
   try {
     link(client, gw);
@@ -78,6 +80,8 @@ test('gatewayDescriptions: health, load and latency are visible to mesh clients'
     assert.equal(list.length, 1);
     const g = list[0];
     assert.equal(g.nodeId, gw.nodeId);
+    assert.equal(g.info.operator, 'Example Community ISP');
+    assert.equal(g.info.policyNote, 'Authorized public access');
     assert.ok(Number.isFinite(g.cost));
     assert.equal(typeof g.health.ok, 'boolean');
     assert.ok(g.health.healthy !== false);
