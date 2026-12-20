@@ -67,14 +67,24 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log-${{ github.run_id }}
-          path: apps/android/build.log
+          path: |
+            apps/android/build.log
+            apps/android/jvm-tests.log
           retention-days: 7
           if-no-files-found: ignore
 
       - name: Android JVM tests
         run: |
           cd apps/android
-          bash test/run-tests.sh
+          set +e
+          bash test/run-tests.sh > jvm-tests.log 2>&1
+          code=$?
+          set -e
+          tail -30 jvm-tests.log
+          if [ "$code" -ne 0 ]; then
+            tail -12 jvm-tests.log | while IFS= read -r l; do echo "::error::$l"; done
+            exit "$code"
+          fi
 
       - name: Read APK metadata
         id: meta
